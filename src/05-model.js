@@ -16,6 +16,7 @@ const Model = (() => {
       key: o.key || '',               // host:id
       host: o.host || '',
       title: o.title || '',           // Product title
+      brand: o.brand || '',
       url: o.url || '',               // Source URL
       price: o.price ?? null,         // Current price (toman)
       currency: 'IRT',                // Currency: always toman internally
@@ -39,6 +40,10 @@ const Model = (() => {
       currency: 'IRT',
       shippingCost: o.shippingCost ?? null, // null = unknown (never guessed)
       ts: o.ts || now(),                  // Timestamp
+      priceRecordedAt: o.priceRecordedAt || null,
+      priceTimeLabel: o.priceTimeLabel || '',
+      availability: o.availability !== false,
+      hasInstallments: !!o.hasInstallments,
       dataSource: o.dataSource || o.sourceId, // Data source (endpoint family)
       matchConfidence: o.matchConfidence ?? null, // Match confidence 0..1
       matchLevel: o.matchLevel || '',     // high | medium | low

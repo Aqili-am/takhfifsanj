@@ -1,6 +1,8 @@
-/* ===== Analysis: history statistics, Black-Friday discount inspector, buying advisor. Uses ONLY real data. ===== */
+/* ===== Analysis: history statistics, price inspector, buying advisor. Uses ONLY real data. ===== */
 const Analysis = (() => {
-  const valid = pts => pts.filter(p => p.marketable && p.price > 0).sort((a, b) => a.t - b.t);
+  const valid = pts => (Array.isArray(pts) ? pts : [])
+    .filter(p => p && p.marketable && Number.isFinite(p.t) && Number.isFinite(p.price) && p.price > 0)
+    .sort((a, b) => a.t - b.t);
   const lastN = (pts, days, end) => pts.filter(p => p.t > end - days * U.DAY);
   function stats(pts) {
     const s = valid(pts); if (!s.length) return null;
@@ -14,22 +16,72 @@ const Analysis = (() => {
   }
   const confidenceOf = st => !st ? 'none' : (st.span >= 60 && st.count >= 45) ? 'high' : (st.span >= 21 && st.count >= 15) ? 'medium' : 'low';
 
-  // Black-Friday / campaign discount inspector.
-  // Verdicts: 'confirmed' | 'rise-signal' | 'insufficient'. A rise signal is NOT proof of misconduct.
+  // A current market snapshot needs no monthly chart. It compares only exact,
+  // available offers already returned for this product and never calls that a
+  // historical discount. Keep one price per seller so source duplicates do not
+  // distort the median.
+  function inspectMarket(currentPrice, offers = [], { excludeSeller = '' } = {}) {
+    const sellers = new Map();
+    const clean = s => U.normalize(String(s || '')).replace(/^(فروشگاه|فروشنده|غرفه)\s*/,'').replace(/^اسباب\s*بازی\s*/,'').replace(/[\s\u200c\-_.،,]+/g,'');
+    for (const o of offers || []) {
+      if (!o || o.availability === false || !(Number(o.price) > 0) || o.matchLevel !== 'high') continue;
+      if ((o.flags || []).some(f => ['partial-model','no-model-code','low-coverage','ambiguous-spec','variant-unconfirmed','suspicious','model-mismatch','spec-mismatch','condition-mismatch'].includes(f))) continue;
+      const seller = clean(o.seller || o.sellerKey); if (!seller || (excludeSeller && seller === clean(excludeSeller))) continue;
+      const old = sellers.get(seller); if (!old || Number(o.price) < old.price) sellers.set(seller,{sellerName:o.seller||o.sellerKey,price:Number(o.price),sources:[...(o.sources||[o.sourceId||''])]});
+      else { const v=sellers.get(seller); v.sources=[...new Set([...v.sources,...(o.sources||[o.sourceId||''])])]; }
+    }
+    const rows=[...sellers.values()].sort((a,b)=>a.price-b.price), prices=rows.map(x=>x.price), current=Number(currentPrice)>0?Number(currentPrice):null;
+    const snapshot={mode:'current-results',count:rows.length,current,min:prices.length?prices[0]:null,median:prices.length?U.median(prices):null,max:prices.length?prices[prices.length-1]:null,rows};
+    if (!rows.length) { snapshot.verdict='insufficient'; snapshot.note='هنوز پیشنهاد دقیق و موجودی از مقایسهٔ فعلی نداریم.'; }
+    else if (!current) { snapshot.verdict='insufficient'; snapshot.note='قیمت همین صفحه مشخص نیست؛ پیشنهادهای دقیق فعلی برای مقایسه آماده‌اند.'; }
+    else if (rows.length < 2) { snapshot.verdict='insufficient'; snapshot.note='فقط یک فروشندهٔ مستقل با تطبیق دقیق پیدا شد؛ برای رتبه‌بندی بازار داده کافی نیست.'; }
+    else { snapshot.verdict=current<snapshot.median?'below-median':current>snapshot.median?'above-median':'at-median'; snapshot.vsMedianPct=(current-snapshot.median)/snapshot.median*100; snapshot.note='این رتبه‌بندی فقط قیمت‌های همین جست‌وجو را مقایسه می‌کند و سابقه یا واقعی‌بودن تخفیف را اثبات نمی‌کند.'; }
+    return snapshot;
+  }
+
+  // Campaign price inspector. It reports changes in recorded prices, not proof of a seller's intent.
+  // Verdicts: 'confirmed' | 'rise-signal' | 'insufficient'.
   function inspect(pts, ctx = {}) {
     const s = valid(pts), st = stats(s), res = { verdict: 'insufficient', confidence: confidenceOf(st), reasons: [], signals: [], numbers: {}, stats: st };
     if (!st) { res.reasons.push('هیچ نقطهٔ تاریخی معتبر (قابل‌فروش) وجود ندارد.'); return res; }
+    const now = Number.isFinite(ctx.now) ? ctx.now : Date.now();
+    const ageMs = Math.max(0, now - st.to);
+    const ageDays = Math.floor(ageMs / U.DAY);
+    res.numbers = { latest: st.to, ageDays, current: Number.isFinite(ctx.currentPrice) && ctx.currentPrice > 0 ? ctx.currentPrice : st.last };
+
+    // Do not compare today's page price with an old chart: that can make a routine
+    // price change look like a current campaign discount.
+    const variantCount = Number(ctx.variantCount) || 0;
+    if (variantCount > 1 && !ctx.variantVerified) {
+      res.detail = 'variant-ambiguous'; res.confidence = 'low';
+      res.reasons.push('رنگ/واریانت تاریخچه با اطمینان به محصول صفحه وصل نشده است. در تب تاریخچه واریانت درست را انتخاب و دوباره بررسی کنید.');
+      return res;
+    }
+    const maxAgeDays = Number.isFinite(ctx.maxAgeDays) ? ctx.maxAgeDays : 7;
+    if (ageMs > maxAgeDays * U.DAY) {
+      res.detail = 'stale'; res.confidence = 'low';
+      res.reasons.push(`آخرین قیمت قابل‌فروش حدود ${U.toFa(Math.ceil(ageMs / U.DAY))} روز پیش ثبت شده؛ برای مقایسه با قیمت فعلی، تاریخچهٔ تازه‌تری لازم است.`);
+      return res;
+    }
     if (st.count < 10 || st.span < 21) { res.reasons.push(`داده برای نتیجه‌گیری کافی نیست: ${U.toFa(st.count)} نقطه در بازهٔ ${U.toFa(st.span)} روز (حداقل ۱۰ نقطه و ۲۱ روز لازم است).`); return res; }
     const end = st.to, cut = end - 14 * U.DAY;
     const prior = s.filter(p => p.t <= cut), recent = s.filter(p => p.t > cut);
     if (prior.length < 5) { res.reasons.push('برای ساخت «قیمت پایه»، دادهٔ کافی قبل از ۱۴ روز اخیر وجود ندارد.'); return res; }
     const baseline = U.median(prior.map(p => p.price));
-    const current = ctx.currentPrice > 0 ? ctx.currentPrice : st.last;
+    const current = Number.isFinite(ctx.currentPrice) && ctx.currentPrice > 0 ? ctx.currentPrice : st.last;
     const lastPt = s[s.length - 1];
-    const claimedOld = ctx.claimedOld > 0 ? ctx.claimedOld : (lastPt.rrp && lastPt.rrp > lastPt.price ? lastPt.rrp : null);
+    const oldCandidate = Number.isFinite(ctx.claimedOld) && ctx.claimedOld > 0
+      ? ctx.claimedOld
+      : (lastPt.rrp && lastPt.rrp > lastPt.price ? lastPt.rrp : null);
+    const claimedOld = oldCandidate > current ? oldCandidate : null;
     const realDrop = (baseline - current) / baseline;
     const claimedPct = claimedOld ? (claimedOld - current) / claimedOld : null;
-    res.numbers = { baseline, current, claimedOld, realDropPct: realDrop * 100, claimedPct: claimedPct == null ? null : claimedPct * 100, min: st.min, max: st.max };
+    res.numbers = {
+      baseline, current, claimedOld,
+      realDropPct: realDrop * 100,
+      claimedPct: claimedPct == null ? null : claimedPct * 100,
+      min: st.min, max: st.max, latest: st.to, ageDays, baselinePoints: prior.length
+    };
 
     const peak = recent.filter(p => p.t < end - 2 * U.DAY).reduce((a, b) => (!a || b.price > a.price ? b : a), null);
     if (peak && peak.price >= baseline * 1.08 && current <= peak.price * 0.95)
@@ -40,7 +92,7 @@ const Analysis = (() => {
       res.signals.push({ code: 'claim-gap', text: `تخفیف ادعایی ${U.fmtPct(claimedPct * 100)} است اما نسبت به قیمت پایه فقط ${U.fmtPct(Math.max(0, realDrop) * 100)} کاهش دیده می‌شود.` });
 
     if (res.signals.length) { res.verdict = 'rise-signal'; res.reasons.push('نشانه‌هایی از افزایش قیمت یا مرجع قیمتی بالاتر پیش از تخفیف دیده می‌شود؛ این به‌تنهایی اثبات تخلف نیست (ممکن است تغییر فروشنده، موجودی یا گارانتی باشد).'); }
-    else if (realDrop >= 0.05) { res.verdict = 'confirmed'; res.reasons.push(`قیمت فعلی ${U.fmtPct(realDrop * 100)} پایین‌تر از قیمت پایهٔ ${U.toFa(prior.length)} روز قبل‌تر است و نشانهٔ افزایش پیش از تخفیف دیده نشد.`); }
+    else if (realDrop >= 0.05) { res.verdict = 'confirmed'; res.reasons.push(`قیمت فعلی ${U.fmtPct(realDrop * 100)} پایین‌تر از میانهٔ ${U.toFa(prior.length)} نقطهٔ تاریخیِ پیش از ۱۴ روز اخیر است؛ این فقط کاهش ثبت‌شده را نشان می‌دهد و به‌تنهایی اثبات تخلف یا اعتبار یک کمپین نیست.`); }
     else { res.verdict = 'insufficient'; res.detail = 'no-drop'; res.reasons.push('داده کافی است اما کاهش معناداری (≥۵٪) نسبت به قیمت پایه دیده نمی‌شود؛ تخفیف تأییدشده‌ای وجود ندارد.'); }
     if (st.sellers > 1) res.reasons.push(`برندهٔ «خرید» در این بازه ${U.toFa(st.sellers)} فروشندهٔ مختلف بوده؛ قیمت روزانه ممکن است بین فروشنده‌ها جابه‌جا شده باشد.`);
     if (st.span < 90) res.reasons.push(`بازهٔ واقعی داده ${U.toFa(st.span)} روز است (کمتر از ۹۰ روز).`);
@@ -75,5 +127,5 @@ const Analysis = (() => {
     else if (best) { tone = 'good'; headline = 'قیمت این صفحه رقابتی است'; }
     return { tone, headline, points, caveats };
   }
-  return { valid, stats, inspect, advise, confidenceOf };
+  return { valid, stats, inspect, inspectMarket, advise, confidenceOf };
 })();

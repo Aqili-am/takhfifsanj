@@ -7,16 +7,24 @@ const AlertsBG = (() => {
     return d && d.chosen ? { price: d.chosen.price, src: 'digikala-api:variant' } : null;
   }
   function notify(p, price) {
+    if (!Ext.notifications || typeof Ext.notifications.create !== 'function') {
+      Log.warn('alerts-bg', 'اعلان سیستمی در این مرورگر در دسترس نیست؛ قیمت در واچ‌لیست ثبت شد.');
+      return false;
+    }
     const id = 'ghafel:' + p.key;
     Ext.notifications.create(id, { type: 'basic', iconUrl: Ext.runtime.getURL('icons/icon128.png'), title: 'GHAFEL PRO — هشدار قیمت', message: `${(p.title || p.key).slice(0, 80)}\nقیمت فعلی ${price.toLocaleString('fa-IR')} تومان (هدف ${Number(p.target).toLocaleString('fa-IR')})`, priority: 2 }).catch(e => Log.error('alerts-bg', e.message));
     notifyUrls[id] = p.url;
+    return true;
   }
   const notifyUrls = {};
-  if (Ext.notifications && Ext.notifications.onClicked) Ext.notifications.onClicked.addListener(id => { if (notifyUrls[id]) Ext.tabs.create({ url: notifyUrls[id] }); });
+  if (Ext.notifications && Ext.notifications.onClicked) Ext.notifications.onClicked.addListener(id => { if (notifyUrls[id] && Ext.tabs) Ext.tabs.create({ url: notifyUrls[id] }); });
   function evaluate(p, price) {
     if (!p.watch || !(p.target > 0) || !(price > 0) || price > p.target) return false;
     const day = 24 * 3600e3;
-    if (!p.notifiedAt || price < (p.notifiedPrice || Infinity) || Date.now() - p.notifiedAt > day) { p.notifiedAt = Date.now(); p.notifiedPrice = price; notify(p, price); return true; }
+    if (!p.notifiedAt || price < (p.notifiedPrice || Infinity) || Date.now() - p.notifiedAt > day) {
+      if (!notify(p, price)) return false;
+      p.notifiedAt = Date.now(); p.notifiedPrice = price; return true;
+    }
     return false;
   }
   async function checkAll(force = false) {
@@ -35,8 +43,13 @@ const AlertsBG = (() => {
     if (last && last.p === price && String(last.variantId || '') === String(variantId || '') && ts - last.t < 6 * 3600e3) return; p.local.push({ t: ts, p: price, src, variantId: String(variantId || '') }); if (p.local.length > 1500) p.local.splice(0, p.local.length - 1500);
   }
   function start() {
+    if (!Ext.alarms || typeof Ext.alarms.create !== 'function' || !Ext.alarms.onAlarm) {
+      Log.warn('alerts-bg', 'بررسی خودکار پس‌زمینه در این مرورگر در دسترس نیست؛ بررسی دستی همچنان فعال است.');
+      return false;
+    }
     Ext.alarms.create(ALARM, { periodInMinutes: 60, delayInMinutes: 1 });
     Ext.alarms.onAlarm.addListener(al => { if (al.name === ALARM) checkAll(false).catch(e => Log.error('alerts-bg', e.message)); });
+    return true;
   }
   return { start, checkAll, ALARM };
 })();

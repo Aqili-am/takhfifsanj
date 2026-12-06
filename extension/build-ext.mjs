@@ -5,8 +5,8 @@ const read = (dir, f) => fs.readFileSync(path.join(dir, f), 'utf8');
 const bundle = files => files.map(([dir, f]) => `\n// ---- ${path.basename(dir)}/${f} ----\n` + read(dir, f)).join('\n');
 
 const HEADER = `/* تخفیف‌سنج — Chrome/Firefox extension build.
-   Original Creator: GHAFEL_com (https://t.me/GHAFEL_com)
-   Upgrade & Development: RealMahdi_a (https://t.me/RealMahdi_a)
+   Initial Idea & Base Engine: GHAFEL_com (https://t.me/GHAFEL_com)
+   Creator & Development: RealMahdi_a (https://t.me/RealMahdi_a)
    License: see LICENSE_FA.md — free to use; redistributing a modified copy that removes or changes this
    attribution is not permitted. */\n`;
 
@@ -15,7 +15,7 @@ const CONTENT = [
   [SRC, '01-util.js'], [SRC, '02-log.js'], [SRC, '05-model.js'], [SRC, '06-extract.js'], [SRC, '07-match.js'],
   [EXT, '02-store-content.js'], [EXT, '03-net-content.js'],
   [SRC, '08-sources.js'], [SRC, '09-analysis.js'], [SRC, '10-app.js'], [EXT, '04-alerts-client.js'],
-  [SRC, '12-export.js'], [SRC, '13-ui.js'], [EXT, '05-main-ext.js']
+  [SRC, '12-export.js'], [SRC, '14-local-tools.js'], [SRC, '13-ui.js'], [EXT, '05-main-ext.js']
 ];
 const BACKGROUND = [
   [EXT, '00-shim.js'], [SRC, '01-util.js'], [SRC, '02-log.js'], [SRC, '05-model.js'],
@@ -37,8 +37,8 @@ for (const [src, out] of [['content.readable.js', 'content.js'], ['background.re
   fs.writeFileSync(path.join(root, 'dist', out), r.code);
 }
 
-// Per-browser "Load unpacked" folders — both Chrome and Firefox require the manifest file to be named exactly manifest.json.
-for (const b of ['chrome', 'firefox']) {
+// Browser bundles. Safari output is a web-extension package for Apple's packager; it still needs an iOS app wrapper.
+for (const b of ['chrome', 'firefox', 'safari']) {
   const dir = path.join(root, 'build', b); fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(path.join(root, `manifest.${b}.json`), path.join(dir, 'manifest.json'));
   for (const f of ['content.js', 'background.js']) fs.copyFileSync(path.join(root, 'dist', f), path.join(dir, f));

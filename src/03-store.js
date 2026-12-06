@@ -2,14 +2,16 @@
 const Store = (() => {
   const KEY = 'ghafel13:db';
   const DEFAULT = () => ({
-    v: 1,
+    v: 2,
     settings: {
-      theme: 'dark', productPageOnly: true,
-      sources: { torob: true, emalls: false, basalam: false },
+      theme: 'system', productPageOnly: true,
+      sources: { torob: true, basalam: true, emalls: true },
+      okalaLat: '', okalaLon: '',
       alerts: { enabled: true, intervalMin: 60 },
       pos: null, open: false, tab: 'compare', table: false, wide: false, size: null, snap: true
     },
-    products: {} // key -> product record, see Store.touchProduct
+    products: {}, // key -> product record, see Store.touchProduct
+    cart: { items: [], shipping: {} }
   });
   const hasGM = () => typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   let db = null;
@@ -31,7 +33,16 @@ const Store = (() => {
   }
   function load() {
     const base = DEFAULT();
-    try { const s = rawGet(); if (s) db = merge(base, typeof s === 'string' ? JSON.parse(s) : s); else db = base; }
+    try {
+      const s = rawGet();
+      if (s) {
+        const stored=typeof s === 'string' ? JSON.parse(s) : s;
+        db=merge(base,stored);
+        // 15.4.0 persisted these future sources as disabled. Promote them on
+        // upgrade once; later user choices remain untouched at schema v2+.
+        if(Number(stored?.v||1)<2) { db.settings.sources.basalam=true; db.settings.sources.emalls=true; db.v=2; rawSet(JSON.stringify(db)); }
+      } else db = base;
+    }
     catch (e) { Log.error('store', 'corrupt db, starting fresh: ' + e.message); db = base; }
     return db;
   }
@@ -40,7 +51,7 @@ const Store = (() => {
 
   function touchProduct(key, init) {
     const d = get();
-    const p = d.products[key] ||= { key, host: '', pid: '', title: '', url: '', variantTitle: '', local: [], watch: false, target: null, lastPrice: null, lastTs: 0, notifiedAt: 0, lastSource: '' };
+    const p = d.products[key] ||= { key, host: '', pid: '', title: '', url: '', variantTitle: '', local: [], note: '', watch: false, target: null, lastPrice: null, lastTs: 0, notifiedAt: 0, lastSource: '' };
     if (init) Object.assign(p, init);
     return p;
   }

@@ -1,13 +1,32 @@
 // ==UserScript==
 // @name         تخفیف‌سنج
 // @namespace    ghafel-com-pro
-// @version      15.2.0
-// @description  نسخهٔ بلک‌فرایدی — مقایسهٔ قیمت فروشندگان، تاریخچهٔ رسمی قیمت دیجی‌کالا، بازرس تخفیف واقعی، واچ‌لیست و هشدار — یک پنل واحد
-// @author       GHAFEL_com (Original Creator)
-// @contributor  RealMahdi_a (Upgrade & Development)
+// @version      15.4.5
+// @description  مقایسهٔ قیمت ترب، باسلام و ایمالز، تاریخچهٔ دیجی‌کالا و ابزار خرید محلی — یک پنل واحد
+// @author       RealMahdi_a (Creator & Development)
+// @contributor  GHAFEL_com (Initial Idea & Base Engine)
 // @homepageURL  https://aqilistudio.ir/
 // @supportURL   https://t.me/RealMahdi_a
-// @match        https://*/*
+// @match        https://digikala.com/*
+// @match        https://www.digikala.com/*
+// @match        https://torob.com/*
+// @match        https://www.torob.com/*
+// @match        https://emalls.ir/*
+// @match        https://www.emalls.ir/*
+// @match        https://technolife.com/*
+// @match        https://www.technolife.com/*
+// @match        https://basalam.com/*
+// @match        https://www.basalam.com/*
+// @match        https://banimode.com/*
+// @match        https://www.banimode.com/*
+// @match        https://okala.com/*
+// @match        https://www.okala.com/*
+// @match        https://mobile140.com/*
+// @match        https://www.mobile140.com/*
+// @match        https://digistyle.com/*
+// @match        https://www.digistyle.com/*
+// @match        https://snappshop.ir/*
+// @match        https://www.snappshop.ir/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -16,10 +35,12 @@
 // @connect      torob.com
 // @connect      api.digikala.com
 // @connect      www.digikala.com
+// @connect      services.basalam.com
+// @connect      emalls.ir
 // @noframes
 // @run-at       document-idle
 // ==/UserScript==
-/* تخفیف‌سنج 15.2.0 — Original Creator: GHAFEL_com (https://t.me/GHAFEL_com) · Upgrade & Development: RealMahdi_a (https://t.me/RealMahdi_a) · Website: https://aqilistudio.ir/
+/* تخفیف‌سنج 15.4.5 — Initial Idea & Base Engine: GHAFEL_com (https://t.me/GHAFEL_com) · Creator & Development: RealMahdi_a (https://t.me/RealMahdi_a) · Website: https://aqilistudio.ir/
    Built from readable modules in /src. The 8.7 engine logic is preserved in src/06-extract.js (extraction),
    src/07-match.js (baseline rule) and src/08-sources.js (Torob flow). */
 (function () {
@@ -103,7 +124,10 @@ const Log = (() => {
   function add(level, scope, msg, extra) {
     const e = { t: Date.now(), level, scope, msg: String(msg), extra };
     buf.push(e); if (buf.length > MAX) buf.shift();
-    try { (level === 'error' ? console.error : console.log)('[GHAFEL13]', scope, msg, extra ?? ''); } catch {}
+    try {
+      const write = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
+      write('[GHAFEL13]', scope, msg, extra ?? '');
+    } catch {}
     subs.forEach(f => { try { f(e); } catch {} });
   }
   return { info: (s, m, x) => add('info', s, m, x), warn: (s, m, x) => add('warn', s, m, x), error: (s, m, x) => add('error', s, m, x), all: () => buf.slice(), on: f => subs.add(f) };
@@ -115,14 +139,16 @@ const Log = (() => {
 const Store = (() => {
   const KEY = 'ghafel13:db';
   const DEFAULT = () => ({
-    v: 1,
+    v: 2,
     settings: {
-      theme: 'dark', productPageOnly: true,
-      sources: { torob: true, emalls: false, basalam: false },
+      theme: 'system', productPageOnly: true,
+      sources: { torob: true, basalam: true, emalls: true },
+      okalaLat: '', okalaLon: '',
       alerts: { enabled: true, intervalMin: 60 },
       pos: null, open: false, tab: 'compare', table: false, wide: false, size: null, snap: true
     },
-    products: {} // key -> product record, see Store.touchProduct
+    products: {}, // key -> product record, see Store.touchProduct
+    cart: { items: [], shipping: {} }
   });
   const hasGM = () => typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   let db = null;
@@ -144,7 +170,16 @@ const Store = (() => {
   }
   function load() {
     const base = DEFAULT();
-    try { const s = rawGet(); if (s) db = merge(base, typeof s === 'string' ? JSON.parse(s) : s); else db = base; }
+    try {
+      const s = rawGet();
+      if (s) {
+        const stored=typeof s === 'string' ? JSON.parse(s) : s;
+        db=merge(base,stored);
+        // 15.4.0 persisted these future sources as disabled. Promote them on
+        // upgrade once; later user choices remain untouched at schema v2+.
+        if(Number(stored?.v||1)<2) { db.settings.sources.basalam=true; db.settings.sources.emalls=true; db.v=2; rawSet(JSON.stringify(db)); }
+      } else db = base;
+    }
     catch (e) { Log.error('store', 'corrupt db, starting fresh: ' + e.message); db = base; }
     return db;
   }
@@ -153,7 +188,7 @@ const Store = (() => {
 
   function touchProduct(key, init) {
     const d = get();
-    const p = d.products[key] ||= { key, host: '', pid: '', title: '', url: '', variantTitle: '', local: [], watch: false, target: null, lastPrice: null, lastTs: 0, notifiedAt: 0, lastSource: '' };
+    const p = d.products[key] ||= { key, host: '', pid: '', title: '', url: '', variantTitle: '', local: [], note: '', watch: false, target: null, lastPrice: null, lastTs: 0, notifiedAt: 0, lastSource: '' };
     if (init) Object.assign(p, init);
     return p;
   }
@@ -176,17 +211,18 @@ const Store = (() => {
 // ---- 04-net.js ----
 /* ===== Net: the ONLY place that does network I/O (via GM_xmlhttpRequest), with an allow-list ===== */
 const Net = (() => {
-  const ALLOWED = ['api.torob.com', 'torob.com', 'api.digikala.com', 'www.digikala.com', 'digikala.com'];
-  const allowed = url => { try { const h = new URL(url).hostname; return ALLOWED.includes(h); } catch { return false; } };
+  const ALLOWED = ['api.torob.com', 'torob.com', 'api.digikala.com', 'www.digikala.com', 'services.basalam.com', 'emalls.ir'];
+  const allowed = url => { try { const u = new URL(url); return u.protocol === 'https:' && ALLOWED.includes(u.hostname); } catch { return false; } };
+  const cache=new Map(), inflight=new Map();
 
-  function gmRequest(url, { accept = 'application/json', referer, headers = {}, timeout = 15000, anonymous = true } = {}) {
+  function gmRequest(url, { accept = 'application/json', referer, headers = {}, timeout = 15000, anonymous = true, method = 'GET', data } = {}) {
     return new Promise((resolve, reject) => {
       if (!allowed(url)) return reject(new Error('دامنهٔ مجاز نیست: ' + (() => { try { return new URL(url).hostname; } catch { return url; } })()));
       const gm = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : (typeof GM !== 'undefined' && GM.xmlHttpRequest);
       if (!gm) return reject(new Error('GM_xmlhttpRequest در دسترس نیست (مجوز @grant را بررسی کنید)'));
       const t0 = Date.now();
       gm({
-        method: 'GET', url, timeout, anonymous,
+        method, url, timeout, anonymous, ...(data != null ? { data: typeof data === 'string' ? data : JSON.stringify(data) } : {}),
         headers: { Accept: accept, 'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8', ...(referer ? { Referer: referer } : {}), ...headers },
         onload: r => {
           const ms = Date.now() - t0, u = new URL(url);
@@ -194,7 +230,7 @@ const Net = (() => {
           if (r.status === 200) resolve(r.responseText || '');
           else {
             const e = new Error('HTTP ' + r.status); e.status = r.status;
-            const m = /retry-after:\s*(\d+)/i.exec(r.responseHeaders || ''); if (m) e.retryAfterMs = Math.min(600000, Math.max(1000, +m[1] * 1000));
+            const m = /retry-after:\s*([^\r\n]+)/i.exec(r.responseHeaders || ''); if (m) { const n=Number(m[1].trim()); e.retryAfterMs = Number.isFinite(n) ? Math.min(600000,Math.max(1000,n*1000)) : (Date.parse(m[1]) ? Math.max(1000,Date.parse(m[1])-Date.now()) : undefined); }
             reject(e);
           }
         },
@@ -207,12 +243,13 @@ const Net = (() => {
   async function pageFetch(url, { accept = 'application/json', timeout = 15000 } = {}) {
     const ctl = typeof AbortController === 'function' ? new AbortController() : null; const tm = ctl && setTimeout(() => ctl.abort(), timeout);
     try {
-      const r = await fetch(url, { credentials: 'include', headers: { Accept: accept }, signal: ctl && ctl.signal });
+      const r = await fetch(url, { credentials: 'omit', headers: { Accept: accept }, signal: ctl && ctl.signal });
       if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
       return await r.text();
     } finally { if (tm) clearTimeout(tm); }
   }
-  async function request(url, opts = {}) {
+  async function requestRaw(url, opts = {}) {
+    if (!allowed(url)) throw new Error('دامنهٔ مجاز نیست');
     try { return await gmRequest(url, opts); }
     catch (e) {
       if (!opts.pageFetchFallback || e.status) throw e;
@@ -221,11 +258,31 @@ const Net = (() => {
       catch (e2) { throw new Error(e.message + ' | fetch صفحه: ' + e2.message); }
     }
   }
+  async function request(url, opts = {}) {
+    const key=(opts.method||'GET')==='GET'?url:''; const now=Date.now();
+    if(key&&cache.get(key)?.until>now)return cache.get(key).text;
+    if(key&&inflight.has(key))return inflight.get(key);
+    const p=requestRaw(url,opts).then(text=>{if(key)cache.set(key,{text,until:Date.now()+45000});return text;});
+    if(key)inflight.set(key,p);
+    try{return await p;}finally{if(key)inflight.delete(key);}
+  }
   async function json(url, opts) {
     const txt = await request(url, opts);
-    try { return JSON.parse(txt); } catch { throw new Error('پاسخ JSON معتبر نیست'); }
+    return parseJsonResponse(txt);
   }
-  return { request, json, allowed, ALLOWED };
+  function parseJsonResponse(input) {
+    let txt=String(input??'').replace(/^\uFEFF/,'').trim();
+    if(!txt)throw new Error('پاسخ خالی است؛ منبع ممکن است درخواست را نپذیرفته باشد');
+    // A few public web endpoints prepend an anti-XSSI guard or wrap JSON in JSONP.
+    txt=txt.replace(/^\)\]\}',?\s*/,'');
+    try{return JSON.parse(txt);}catch{}
+    const jsonp=/^[\w.$]+\s*\(([\s\S]*)\)\s*;?$/.exec(txt);
+    if(jsonp){try{return JSON.parse(jsonp[1]);}catch{}}
+    if(/^<!doctype\s+html|^<html\b/i.test(txt))throw new Error('پاسخ HTML به‌جای JSON دریافت شد؛ احتمالاً صفحهٔ ضدربات/خطای سایت است');
+    if(/^\s*</.test(txt))throw new Error('پاسخ متنی/HTML به‌جای JSON دریافت شد؛ ساختار endpoint تغییر کرده یا دسترسی محدود شده است');
+    throw new Error('پاسخ JSON معتبر نیست (محتوای پاسخ برای حفظ حریم خصوصی ثبت نمی‌شود)');
+  }
+  return { request, json, parseJsonResponse, allowed, ALLOWED };
 })();
 
 
@@ -248,6 +305,7 @@ const Model = (() => {
       key: o.key || '',               // host:id
       host: o.host || '',
       title: o.title || '',           // Product title
+      brand: o.brand || '',
       url: o.url || '',               // Source URL
       price: o.price ?? null,         // Current price (toman)
       currency: 'IRT',                // Currency: always toman internally
@@ -271,6 +329,10 @@ const Model = (() => {
       currency: 'IRT',
       shippingCost: o.shippingCost ?? null, // null = unknown (never guessed)
       ts: o.ts || now(),                  // Timestamp
+      priceRecordedAt: o.priceRecordedAt || null,
+      priceTimeLabel: o.priceTimeLabel || '',
+      availability: o.availability !== false,
+      hasInstallments: !!o.hasInstallments,
       dataSource: o.dataSource || o.sourceId, // Data source (endpoint family)
       matchConfidence: o.matchConfidence ?? null, // Match confidence 0..1
       matchLevel: o.matchLevel || '',     // high | medium | low
@@ -512,12 +574,29 @@ const Match = (() => {
   // Model codes: Latin letters + digits ("YRB/22" -> yrb22, "A07" -> a07, "64GB" -> 64gb).
   function modelCodes(raw) {
     const t = U.digits(raw).replace(/[ـ]/g, '');
-    const out = new Set();
+    const out = new Set(), compoundSpans = [];
+    // Keep hyphenated/slashed model identifiers intact (VR2010V-IBL ->
+    // vr2010vibl). Splitting these into a short prefix made a fully named
+    // variant look like a low-coverage/partial match.
+    const compound = /[A-Za-z]+[A-Za-z0-9]*\d+[A-Za-z0-9]*[\/\-_.][A-Za-z]{2,}/g; let cm;
+    while ((cm = compound.exec(t))) {
+      const code=cm[0].toLowerCase().replace(/[^a-z0-9]/g,'');
+      if(code.length>=5&&/[a-z]/.test(code)&&/\d/.test(code)){out.add(code);compoundSpans.push([cm.index,cm.index+cm[0].length]);}
+    }
     const re = /[A-Za-z]+[A-Za-z0-9]*?[\s\/\-_.]?\d+[A-Za-z0-9]*|\d+[\s]?[A-Za-z]+[A-Za-z0-9]*/g; let m;
-    while ((m = re.exec(t))) { const c = m[0].toLowerCase().replace(/[^a-z0-9]/g, ''); if (c.length >= 3 && /[a-z]/.test(c) && /\d/.test(c)) out.add(c); }
+    while ((m = re.exec(t))) {
+      if(compoundSpans.some(([a,b])=>m.index<b&&m.index+m[0].length>a))continue;
+      const c = m[0].toLowerCase().replace(/[^a-z0-9]/g, ''); if (c.length >= 3 && /[a-z]/.test(c) && /\d/.test(c)) out.add(c);
+    }
     return [...out];
   }
-  const UNITS = [['gb', /گیگابایت|گیگ|gb/], ['tb', /ترابایت|tb/], ['ml', /میلی ?لیتر|ml/], ['l', /لیتر/], ['kg', /کیلوگرم|کیلو|kg/], ['g', /گرم|gr|(?<![a-z])g(?![a-z])/], ['mah', /mah|میلی ?آمپر/], ['w', /وات|(?<![a-z])w(?![a-z])/], ['inch', /اینچ|inch/], ['cm', /سانتی ?متر|cm/], ['mm', /میلی ?متر|mm/]];
+  function hasModelCode(raw, code) {
+    const tokens=U.normalize(raw).split(' ').filter(Boolean).map(x=>x.replace(/[^a-z0-9]/g,''));
+    if(tokens.includes(String(code).toLowerCase()))return true;
+    for(let i=0;i<tokens.length-1;i++)if(tokens[i]+tokens[i+1]===String(code).toLowerCase())return true;
+    return false;
+  }
+  const UNITS = [['gb', /گیگابایت|گیگ|gb/], ['tb', /ترابایت|tb/], ['ml', /میلی ?لیتر|ml/], ['l', /لیتر/], ['kg', /کیلوگرم|کیلو|kg/], ['g', /گرم|gr|(?<![a-z])g(?![a-z])/], ['mah', /mah|میلی ?آمپر/], ['w', /وات|(?<![a-z])w(?![a-z])/], ['inch', /اینچ|inch/], ['cm', /سانتی ?متر|cm/], ['mm', /میلی ?متر|mm/], ['count', /عدد|تایی|تکه|عددی|pack|set|pcs|عدد(?:ی)?/]];
   function specs(raw) {
     const t = U.normalize(raw).replace(/(\d)\s+(?=[a-zآ-ی])/g, '$1'), out = {};
     for (const [u, re] of UNITS) {
@@ -533,13 +612,27 @@ const Match = (() => {
     const cov = st.length ? st.filter(t => set.has(t) || (t.length >= 4 && cc.includes(t))).length / st.length : 0;
     if (!base) return { ok: false, score: cov * 0.4, level: 'low', reasons: ['عدم تطبیق پایه (نام/توکن‌ها)'], flags: ['base-mismatch'] };
 
-    const codes = modelCodes(src), found = codes.filter(c => cc.includes(c));
+    const codes = modelCodes(src), found = codes.filter(c => hasModelCode(cand,c));
     let model = codes.length ? found.length / codes.length : null;
     if (codes.length && found.length === 0) return { ok: false, score: cov * 0.3, level: 'low', reasons: ['کد مدل مبدا (' + codes.join('، ') + ') در نتیجه نیست'], flags: ['model-mismatch'] };
     if (codes.length && found.length < codes.length) { flags.push('partial-model'); reasons.push('بخشی از کد مدل/ظرفیت تأیید نشد'); }
-    // spec units must agree when both sides state them
+    // Spec units must agree when both sides state them. Extra values on a
+    // marketplace title often mean that one listing covers several variants
+    // (for example 64/128 GB and 4/6 GB). Keep it visible as a possible match,
+    // but never merge it into the exact list.
     const a = specs(src), b = specs(cand);
     for (const u of Object.keys(a)) if (b[u] && ![...a[u]].some(v => b[u].has(v))) return { ok: false, score: cov * 0.3, level: 'low', reasons: ['مشخصه ' + u + ' متفاوت است'], flags: ['spec-mismatch'] };
+    const ambiguousSpecs = Object.keys(b).some(u => {
+      if (!a[u]) return true; // source did not establish this important attribute
+      return [...b[u]].some(v => !a[u].has(v));
+    });
+    if (ambiguousSpecs) { flags.push('ambiguous-spec'); reasons.push('عنوان نتیجه مشخصهٔ اضافی/چندواریانتی دارد؛ تطبیق دقیق تأیید نشد'); }
+    const statusOf = s => { const w=U.tokens(s); return w.some(x=>['کارکرده','دست','استوک','stock','used','refurbished'].includes(x)) ? 'used' : w.some(x=>['نو','آکبند','پلمپ','new'].includes(x)) ? 'new' : ''; };
+    const srcStatus=statusOf(src), candStatus=statusOf(cand);
+    if(srcStatus&&candStatus&&srcStatus!==candStatus) return {ok:false,score:cov*.3,level:'low',reasons:['وضعیت نو/کارکرده متفاوت است'],flags:['condition-mismatch']};
+    const activationOf=s=>{const w=U.tokens(s),inactive=w.includes('غیرفعال')||w.includes('inactive')||(w.includes('not')&&w.includes('active'))||(w.includes('not')&&w.includes('activated'));return inactive?'inactive':(w.includes('فعال')||w.includes('active')||w.includes('activated'))?'active':'';};
+    const srcActivation=activationOf(src),candActivation=activationOf(cand);
+    if(srcActivation&&candActivation&&srcActivation!==candActivation)return {ok:false,score:cov*.3,level:'low',reasons:['وضعیت فعال‌سازی متفاوت است'],flags:['condition-mismatch']};
     // Without a model/capacity code (common for groceries, clothing, cosmetics), word-overlap alone is a weak
     // signal — "same category, different brand" can still clear the 50% baseline. Real data (different brands of
     // sunflower seeds scoring 0.56) showed this matters, so no-code matches need a much higher bar to be accepted.
@@ -549,12 +642,18 @@ const Match = (() => {
       reasons.push('کد مدل لاتین برای تأیید وجود ندارد؛ فقط بر اساس پوشش کلمات نام (' + Math.round(cov * 100) + '٪) پذیرفته شد');
     }
     let score = codes.length ? 0.35 * cov + 0.65 * model : Math.min(0.85, cov);
-    if (codes.length && cov < 0.75) { flags.push('low-coverage'); reasons.push('پوشش کلمات نام ' + Math.round(cov * 100) + '٪'); }
+    if (ambiguousSpecs) score = Math.min(score, 0.84);
+    // A long, exact compound identifier (e.g. VR2010V-IBL) can identify the
+    // variant even when a marketplace omits a non-conflicting detail such as
+    // chuck size. Keep the usual coverage gate for short/simple codes.
+    const exactCompound = codes.some(c=>c.length>=8&&found.includes(c));
+    if (codes.length && cov < 0.75 && !exactCompound) { flags.push('low-coverage'); reasons.push('پوشش کلمات نام ' + Math.round(cov * 100) + '٪'); }
     const level = score >= 0.85 ? 'high' : score >= 0.65 ? 'medium' : 'low';
     if (level === 'low') flags.push('suspicious');
     return { ok: true, score: +score.toFixed(2), level, reasons, flags };
   }
-  return { baseline, modelCodes, specs, evaluate };
+  const exact = ev => !!(ev && ev.ok && ev.level === 'high' && !(ev.flags||[]).some(f=>['partial-model','no-model-code','low-coverage','suspicious','ambiguous-spec'].includes(f)));
+  return { baseline, modelCodes, hasModelCode, specs, evaluate, exact };
 })();
 
 
@@ -563,8 +662,8 @@ const Match = (() => {
 const Sources = (() => {
   const TOROB_REF = 'https://torob.com/';
   const DK_REF = 'https://www.digikala.com/';
-  // Origin is a forbidden header for GM requests; cookies are sent (anonymous:false) so Digikala's CDN accepts the call; page fetch is the fallback.
-  const DK_OPTS = { referer: DK_REF, headers: { 'x-web-client': 'desktop', 'x-web-client-id': 'web' }, anonymous: false, pageFetchFallback: true };
+  // Public product/history requests do not need a logged-in user's cookies or account state.
+  const DK_OPTS = { referer: DK_REF, headers: { 'x-web-client': 'desktop', 'x-web-client-id': 'web' }, anonymous: true, pageFetchFallback: true };
 
   // ---------- Torob: seller prices (engine 8.7 flow, unchanged endpoints) ----------
   const torob = {
@@ -576,15 +675,17 @@ const Sources = (() => {
     queries(prod, override) {
       if (override) return [override.trim()];
       const t = torob.titles(prod), codes = [...new Set(t.flatMap(Match.modelCodes))];
+      const modelCodes = codes.filter(c => !/^\d+(?:gb|tb|mah|ml|mm|cm|kg|gr|w|v)$/i.test(c));
       const en = (prod.altTitles || []).find(x => /^[\x00-\x7F\s]+$/.test(x));
       const core = Extract.coreTitle(prod.title) || prod.title || '';
-      const codeQuery = codes.slice().sort((a, b) => b.length - a.length)[0] || '';
+      const codeQuery = modelCodes.slice().sort((a, b) => b.length - a.length)[0] || codes.slice().sort((a,b)=>b.length-a.length)[0] || '';
       const prefix = U.tokens(core).filter(x => !codes.includes(x)).slice(0, 4).join(' ');
-      const focused = [prefix, codes.join(' ')].filter(Boolean).join(' ');
+      const focused = [prod.brand, prefix, modelCodes.join(' ')].filter(Boolean).join(' ');
+      const brandTitle = [prod.brand, Extract.coreTitle(prod.title)].filter(Boolean).join(' ');
       const shortEnglish = en ? Extract.coreTitle(en) : '';
       const candidates = codes.length
         ? [codeQuery, focused, core, shortEnglish]
-        : [core, U.tokens(core).slice(0, 5).join(' '), shortEnglish];
+        : [brandTitle, core, shortEnglish, U.tokens(core).slice(0, 5).join(' ')];
       return [...new Set(candidates.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 4);
     },
     async search(q) {
@@ -597,9 +698,8 @@ const Sources = (() => {
       const ct = r.name1 + ' ' + (r.name2 || ''); let best = null;
       // Check hard contradictions before baseline token coverage: a long page title
       // can have low overall overlap even when its model/specs prove a candidate wrong.
-      const compactCandidate = U.normalize(ct).replace(/\s+/g, '');
       const codes = Match.modelCodes(prod.title || '');
-      const missing = codes.filter(code => !compactCandidate.includes(code));
+      const missing = codes.filter(code => !Match.hasModelCode(ct, code));
       if (missing.length) return { ok: false, score: 0, level: 'low', reasons: ['کد مدل مبدا (' + missing.join('، ') + ') در نتیجه نیست'], flags: ['model-mismatch'] };
       const fromSpecs = Match.specs(prod.title || ''), candSpecs = Match.specs(ct);
       for (const unit of Object.keys(fromSpecs)) {
@@ -618,9 +718,11 @@ const Sources = (() => {
       const raw = list.map(s => {
         const shop = String(s.shop_name || s.domain || s.shop_text || '').replace(/^www\./, '');
         const key = Extract.matchKnownSite(s.domain || shop) || Extract.matchKnownSite(shop);
+        const recorded=Date.parse(s.price_updated_at||'');
+        const availability = s.availability !== false && s.is_available !== false;
         return Model.offer({ sourceId: 'torob', productId: prod.id, seller: key ? (Extract.KNOWN[key][0] || key) : shop, sellerKey: key || '', sellerUrl: String(s.page_url || ''), price: Number(s.price ?? s.price_value),
-          ts, dataSource: 'torob:base-product/sellers', matchConfidence: ev.score, matchLevel: ev.level, matchTitle: baseTitle, flags: ev.flags });
-      }).filter(o => o.seller && o.price > 0);
+          ts, priceRecordedAt:Number.isFinite(recorded)?recorded:null, availability, hasInstallments:!!(s.installment && (s.installment.providers||[]).length), dataSource: 'torob:base-product/sellers', matchConfidence: ev.score, matchLevel: ev.level, matchTitle: baseTitle, flags: ev.flags });
+      }).filter(o => o.seller && o.availability !== false && o.price > 0);
       const byS = new Map(), dup = {};
       for (const o of raw) { const k = o.sellerKey || o.seller; dup[k] = (dup[k] || 0) + 1; const cur = byS.get(k); if (!cur || o.price < cur.price) byS.set(k, o); }
       const offers = [...byS.values()].map(o => { const k = o.sellerKey || o.seller; if (dup[k] > 1) o.flags = [...o.flags, 'dedup:' + dup[k]]; return o; });
@@ -649,10 +751,106 @@ const Sources = (() => {
     }
   };
 
-  // Placeholders: modules are specified but intentionally NOT active: no endpoint has been verified, and guessing prices is forbidden.
-  const unverified = (id, label, hosts) => ({ id, label, kind: 'offers', implemented: false, hosts, note: 'پیاده‌سازی نشده: اندپوینت رسمی/قابل‌اتکا هنوز تأیید نشده؛ هیچ قیمت حدسی نمایش داده نمی‌شود', async fetch() { return { status: 'unavailable', offers: [], note: this.note }; } });
-  const emalls = unverified('emalls', 'ایمالز', ['emalls.ir']);
-  const basalam = unverified('basalam', 'باسلام', ['basalam.com']);
+  // Basalam public catalog search. This implementation is JavaScript written for the
+  // extension; only the endpoint contract observed in the site's public web app is used.
+  const basalam = {
+    id:'basalam', label:'باسلام', kind:'offers', implemented:true, hosts:['services.basalam.com'],
+    note:'جست‌وجوی فقط‌خواندنی از endpoint عمومی سایت؛ بدون کلید/حساب، با امکان تغییر ساختار از طرف باسلام',
+    cache:new Map(),
+    async search(query) {
+      const key=String(query||'').trim(), old=basalam.cache.get(key);
+      if(old&&old.until>Date.now())return old.value;
+      const params=new URLSearchParams({q:key,sort:'rank',from:'0',size:'24'});
+      const value=await Net.json('https://services.basalam.com/web/v1/search/product/search?'+params,{referer:'https://basalam.com/',timeout:18000});
+      basalam.cache.set(key,{value,until:Date.now()+60000}); return value;
+    },
+    async fetch(prod,{query}={}) {
+      const tried=[],nearMiss=[],found=new Map();let rejected=0,anyResponse=false;
+      for(const q of torob.queries(prod,query).slice(0,4)) {
+        tried.push(q); const body=await basalam.search(q);anyResponse=true;
+        for(const p of Array.isArray(body?.products)?body.products:[]) {
+          if(!p||!p.name||!(Number(p.price)>0)||p.IsAvailable===false||p.IsSaleable===false)continue;
+          const ev=Match.evaluate(prod.title||'',p.name);
+          if(!ev.ok){rejected++;if(nearMiss.length<3)nearMiss.push({title:p.name,reason:ev.reasons?.[0]||'تطبیق نشد'});continue;}
+          const k=String(p.id||p.name)+':'+Number(p.price),old=found.get(k);
+          if(!old||ev.score>old.ev.score)found.set(k,{p,ev});
+        }
+        if([...found.values()].some(x=>Match.exact(x.ev)))break;
+      }
+      const rows=[...found.values()].sort((a,b)=>(Match.exact(b.ev)?1:0)-(Match.exact(a.ev)?1:0)||b.ev.score-a.ev.score||Number(a.p.price)-Number(b.p.price)).slice(0,12),ts=Date.now();
+      const offers=rows.map(({p,ev})=>{
+        const v=p.vendor||{},seller=String(v.name||v.username||'غرفهٔ باسلام'),variantUnconfirmed=!!p.has_variation;
+        return Model.offer({sourceId:'basalam',productId:String(p.id||''),seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',
+          sellerUrl:p.id?'https://basalam.com/p/'+encodeURIComponent(p.id):'',price:Math.round(Number(p.price)/10),ts,priceRecordedAt:null,
+          availability:p.IsAvailable!==false&&p.IsSaleable!==false,hasInstallments:Array.isArray(p.salampay_installments)&&p.salampay_installments.length>0,
+          dataSource:'basalam:web-search/product/search',matchConfidence:ev.score,matchLevel:variantUnconfirmed&&ev.level==='high'?'medium':ev.level,
+          matchTitle:p.name,flags:[...(ev.flags||[]),...(variantUnconfirmed?['variant-unconfirmed']:[])]});
+      }).filter(o=>o.price>0&&o.availability!==false);
+      Log.info('basalam',`«${tried.join(' ← ')}» → ${offers.length} پیشنهاد`);
+      return {status:offers.length?'ok':(anyResponse?'no-match':'error'),offers,note:offers.length?'قیمت به تومان تبدیل شده؛ زمان دریافت از زمان ثبت قیمت جداست':'پیشنهاد مطابق پیدا نشد',nearMiss,rejected,tried,query:tried[0]||''};
+    }
+  };
+
+  // Emalls public read-only search and seller list. No login or private credential is sent.
+  const emalls = {
+    id:'emalls',label:'ایمالز',kind:'offers',implemented:true,hosts:['emalls.ir'],
+    note:'جست‌وجوی endpoint عمومی سایت و دریافت فروشنده‌ها؛ API رسمی مستند نیست و ممکن است تغییر کند',
+    cache:new Map(),
+    path(query){return '/'+encodeURIComponent('لیست-قیمت').replace(/%7E/gi,'~')+'~skey~'+encodeURIComponent(String(query||'').trim()).replace(/%7E/gi,'~');},
+    async search(query){
+      const current='https://emalls.ir'+emalls.path(query),cached=emalls.cache.get(current);
+      if(cached&&cached.until>Date.now())return cached.value;
+      const data=new URLSearchParams({entekhab:'listitemv2',currenturl:current,attfilters:'',minprice:'0',maxprice:'0',brandid:'0',findstr:'',pagenum:'1',exist:'1',shop:'0',sort:'vd'});
+      const value=await Net.json('https://emalls.ir/swservice/site_search',{method:'POST',data:data.toString(),accept:'application/json, text/javascript, */*; q=0.01',
+        contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},referer:current,timeout:18000});
+      const result={value,current};emalls.cache.set(current,{value:result,until:Date.now()+90000});return result;
+    },
+    parsePrice(v){const n=U.digits(String(v??'')).replace(/\D/g,'');return n?Number(n):0;},
+    reverseUrl(v){const s=String(v||'');if(!s||s==='#')return '';try{const u=new URL([...s].reverse().join(''));return /^https?:$/.test(u.protocol)?u.href:'';}catch{return ''; }},
+    async sellerOffers(id,title,ev){
+      const path='/'+encodeURIComponent('مشخصات').replace(/%7E/gi,'~')+'~id~'+encodeURIComponent(String(id)),referer='https://emalls.ir'+path;
+      const data=new URLSearchParams({id:String(id),startfrom:'0'});
+      const rows=await Net.json('https://emalls.ir/swservice/webshopproduct/WebShopProduct',{method:'POST',data:data.toString(),accept:'application/json, text/javascript, */*; q=0.01',
+        contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},referer,timeout:18000});
+      const received=Date.now();
+      return (Array.isArray(rows)?rows:[]).filter(r=>r&&r.ismojood===true&&!r.Islock&&!r.endlist&&Number(r.Price)>0)
+        .sort((a,b)=>Number(a.Price)-Number(b.Price)).slice(0,15).map(r=>{
+          const seller=String(r.Shoptitle||'فروشگاه ایمالز');
+          return Model.offer({sourceId:'emalls',productId:String(id),seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',
+            sellerUrl:emalls.reverseUrl(r.Buyurl)||referer,price:Number(r.Price),ts:received,priceRecordedAt:null,priceTimeLabel:String(r.lastupdate||''),
+            availability:true,hasInstallments:false,dataSource:'emalls:WebShopProduct',matchConfidence:ev.score,matchLevel:ev.level,matchTitle:title,flags:ev.flags||[]});
+        });
+    },
+    async fetch(prod,{query}={}){
+      const tried=[],nearMiss=[],matched=new Map();let rejected=0,anyResponse=false;
+      for(const q of torob.queries(prod,query).slice(0,4)){
+        tried.push(q);const result=await emalls.search(q);anyResponse=true;
+        const searchRows=result.value?.lstsearchresualt||result.value?.lstSearchResult||result.value?.results||result.value?.data?.lstsearchresualt||[];
+        for(const row of searchRows){
+          if(!row||row.used===true){rejected++;continue;}const title=String(row.title||'');if(!title)continue;
+          const ev=Match.evaluate(prod.title||'',title);
+          if(!ev.ok){rejected++;if(nearMiss.length<3)nearMiss.push({title,reason:ev.reasons?.[0]||'تطبیق نشد'});continue;}
+          const id=Number(row.id)||0,price=emalls.parsePrice(row.price);
+          if(id>0){const old=matched.get(id);if(!old||ev.score>old.ev.score)matched.set(id,{row,ev,title,id});}
+          else if(row.isTak&&price>0)matched.set('single:'+title,{row,ev,title,id:0,price});
+        }
+        if([...matched.values()].some(x=>Match.exact(x.ev)))break;
+      }
+      const candidates=[...matched.values()].sort((a,b)=>(Match.exact(b.ev)?1:0)-(Match.exact(a.ev)?1:0)||b.ev.score-a.ev.score||emalls.parsePrice(a.row.price)-emalls.parsePrice(b.row.price));
+      if(!candidates.length)return {status:anyResponse?'no-match':'error',offers:[],note:'کالای مطابق در نتایج ایمالز پیدا نشد',nearMiss,rejected,tried,query:tried[0]||''};
+      const offers=[]; let selectedTitle='';
+      // Some hits are stale and have no active seller rows; try several independently
+      // matched candidates so a single empty listing does not blank this source.
+      for(const chosen of candidates.slice(0,5)) {
+        if(!selectedTitle)selectedTitle=chosen.title;
+        let rows=[];
+        if(chosen.id>0)rows=await emalls.sellerOffers(chosen.id,chosen.title,chosen.ev);
+        else if(chosen.row.isTak&&chosen.price>0){const seller=String(chosen.row.buyTitle||'فروشگاه مستقل');rows=[Model.offer({sourceId:'emalls',seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',sellerUrl:emalls.reverseUrl(chosen.row.buyLink),price:chosen.price,ts:Date.now(),priceTimeLabel:String(chosen.row.lupdate||''),availability:true,dataSource:'emalls:single-shop-result',matchConfidence:chosen.ev.score,matchLevel:chosen.ev.level,matchTitle:chosen.title,flags:chosen.ev.flags||[]})];}
+        offers.push(...rows); if(offers.length>=15)break;
+      }
+      return {status:offers.length?'ok':'empty',offers,note:offers.length?`${selectedTitle} · ${offers.length} فروشندهٔ دارای قیمت`:'نتایج جست‌وجو پیدا شد اما برای پنج مورد برتر فروشندهٔ فعال برنگشت',nearMiss,rejected,tried,query:tried[0]||''};
+    }
+  };
 
   // ---------- Digikala official data ----------
   const dk = {
@@ -711,15 +909,17 @@ const Sources = (() => {
     }
   };
 
-  const registry = { torob, emalls, basalam };
-  return { registry, torob, emalls, basalam, dk };
+  const registry = { torob, basalam, emalls };
+  return { registry, torob, basalam, emalls, dk };
 })();
 
 
 // ---- 09-analysis.js ----
-/* ===== Analysis: history statistics, Black-Friday discount inspector, buying advisor. Uses ONLY real data. ===== */
+/* ===== Analysis: history statistics, price inspector, buying advisor. Uses ONLY real data. ===== */
 const Analysis = (() => {
-  const valid = pts => pts.filter(p => p.marketable && p.price > 0).sort((a, b) => a.t - b.t);
+  const valid = pts => (Array.isArray(pts) ? pts : [])
+    .filter(p => p && p.marketable && Number.isFinite(p.t) && Number.isFinite(p.price) && p.price > 0)
+    .sort((a, b) => a.t - b.t);
   const lastN = (pts, days, end) => pts.filter(p => p.t > end - days * U.DAY);
   function stats(pts) {
     const s = valid(pts); if (!s.length) return null;
@@ -733,22 +933,72 @@ const Analysis = (() => {
   }
   const confidenceOf = st => !st ? 'none' : (st.span >= 60 && st.count >= 45) ? 'high' : (st.span >= 21 && st.count >= 15) ? 'medium' : 'low';
 
-  // Black-Friday / campaign discount inspector.
-  // Verdicts: 'confirmed' | 'rise-signal' | 'insufficient'. A rise signal is NOT proof of misconduct.
+  // A current market snapshot needs no monthly chart. It compares only exact,
+  // available offers already returned for this product and never calls that a
+  // historical discount. Keep one price per seller so source duplicates do not
+  // distort the median.
+  function inspectMarket(currentPrice, offers = [], { excludeSeller = '' } = {}) {
+    const sellers = new Map();
+    const clean = s => U.normalize(String(s || '')).replace(/^(فروشگاه|فروشنده|غرفه)\s*/,'').replace(/^اسباب\s*بازی\s*/,'').replace(/[\s\u200c\-_.،,]+/g,'');
+    for (const o of offers || []) {
+      if (!o || o.availability === false || !(Number(o.price) > 0) || o.matchLevel !== 'high') continue;
+      if ((o.flags || []).some(f => ['partial-model','no-model-code','low-coverage','ambiguous-spec','variant-unconfirmed','suspicious','model-mismatch','spec-mismatch','condition-mismatch'].includes(f))) continue;
+      const seller = clean(o.seller || o.sellerKey); if (!seller || (excludeSeller && seller === clean(excludeSeller))) continue;
+      const old = sellers.get(seller); if (!old || Number(o.price) < old.price) sellers.set(seller,{sellerName:o.seller||o.sellerKey,price:Number(o.price),sources:[...(o.sources||[o.sourceId||''])]});
+      else { const v=sellers.get(seller); v.sources=[...new Set([...v.sources,...(o.sources||[o.sourceId||''])])]; }
+    }
+    const rows=[...sellers.values()].sort((a,b)=>a.price-b.price), prices=rows.map(x=>x.price), current=Number(currentPrice)>0?Number(currentPrice):null;
+    const snapshot={mode:'current-results',count:rows.length,current,min:prices.length?prices[0]:null,median:prices.length?U.median(prices):null,max:prices.length?prices[prices.length-1]:null,rows};
+    if (!rows.length) { snapshot.verdict='insufficient'; snapshot.note='هنوز پیشنهاد دقیق و موجودی از مقایسهٔ فعلی نداریم.'; }
+    else if (!current) { snapshot.verdict='insufficient'; snapshot.note='قیمت همین صفحه مشخص نیست؛ پیشنهادهای دقیق فعلی برای مقایسه آماده‌اند.'; }
+    else if (rows.length < 2) { snapshot.verdict='insufficient'; snapshot.note='فقط یک فروشندهٔ مستقل با تطبیق دقیق پیدا شد؛ برای رتبه‌بندی بازار داده کافی نیست.'; }
+    else { snapshot.verdict=current<snapshot.median?'below-median':current>snapshot.median?'above-median':'at-median'; snapshot.vsMedianPct=(current-snapshot.median)/snapshot.median*100; snapshot.note='این رتبه‌بندی فقط قیمت‌های همین جست‌وجو را مقایسه می‌کند و سابقه یا واقعی‌بودن تخفیف را اثبات نمی‌کند.'; }
+    return snapshot;
+  }
+
+  // Campaign price inspector. It reports changes in recorded prices, not proof of a seller's intent.
+  // Verdicts: 'confirmed' | 'rise-signal' | 'insufficient'.
   function inspect(pts, ctx = {}) {
     const s = valid(pts), st = stats(s), res = { verdict: 'insufficient', confidence: confidenceOf(st), reasons: [], signals: [], numbers: {}, stats: st };
     if (!st) { res.reasons.push('هیچ نقطهٔ تاریخی معتبر (قابل‌فروش) وجود ندارد.'); return res; }
+    const now = Number.isFinite(ctx.now) ? ctx.now : Date.now();
+    const ageMs = Math.max(0, now - st.to);
+    const ageDays = Math.floor(ageMs / U.DAY);
+    res.numbers = { latest: st.to, ageDays, current: Number.isFinite(ctx.currentPrice) && ctx.currentPrice > 0 ? ctx.currentPrice : st.last };
+
+    // Do not compare today's page price with an old chart: that can make a routine
+    // price change look like a current campaign discount.
+    const variantCount = Number(ctx.variantCount) || 0;
+    if (variantCount > 1 && !ctx.variantVerified) {
+      res.detail = 'variant-ambiguous'; res.confidence = 'low';
+      res.reasons.push('رنگ/واریانت تاریخچه با اطمینان به محصول صفحه وصل نشده است. در تب تاریخچه واریانت درست را انتخاب و دوباره بررسی کنید.');
+      return res;
+    }
+    const maxAgeDays = Number.isFinite(ctx.maxAgeDays) ? ctx.maxAgeDays : 7;
+    if (ageMs > maxAgeDays * U.DAY) {
+      res.detail = 'stale'; res.confidence = 'low';
+      res.reasons.push(`آخرین قیمت قابل‌فروش حدود ${U.toFa(Math.ceil(ageMs / U.DAY))} روز پیش ثبت شده؛ برای مقایسه با قیمت فعلی، تاریخچهٔ تازه‌تری لازم است.`);
+      return res;
+    }
     if (st.count < 10 || st.span < 21) { res.reasons.push(`داده برای نتیجه‌گیری کافی نیست: ${U.toFa(st.count)} نقطه در بازهٔ ${U.toFa(st.span)} روز (حداقل ۱۰ نقطه و ۲۱ روز لازم است).`); return res; }
     const end = st.to, cut = end - 14 * U.DAY;
     const prior = s.filter(p => p.t <= cut), recent = s.filter(p => p.t > cut);
     if (prior.length < 5) { res.reasons.push('برای ساخت «قیمت پایه»، دادهٔ کافی قبل از ۱۴ روز اخیر وجود ندارد.'); return res; }
     const baseline = U.median(prior.map(p => p.price));
-    const current = ctx.currentPrice > 0 ? ctx.currentPrice : st.last;
+    const current = Number.isFinite(ctx.currentPrice) && ctx.currentPrice > 0 ? ctx.currentPrice : st.last;
     const lastPt = s[s.length - 1];
-    const claimedOld = ctx.claimedOld > 0 ? ctx.claimedOld : (lastPt.rrp && lastPt.rrp > lastPt.price ? lastPt.rrp : null);
+    const oldCandidate = Number.isFinite(ctx.claimedOld) && ctx.claimedOld > 0
+      ? ctx.claimedOld
+      : (lastPt.rrp && lastPt.rrp > lastPt.price ? lastPt.rrp : null);
+    const claimedOld = oldCandidate > current ? oldCandidate : null;
     const realDrop = (baseline - current) / baseline;
     const claimedPct = claimedOld ? (claimedOld - current) / claimedOld : null;
-    res.numbers = { baseline, current, claimedOld, realDropPct: realDrop * 100, claimedPct: claimedPct == null ? null : claimedPct * 100, min: st.min, max: st.max };
+    res.numbers = {
+      baseline, current, claimedOld,
+      realDropPct: realDrop * 100,
+      claimedPct: claimedPct == null ? null : claimedPct * 100,
+      min: st.min, max: st.max, latest: st.to, ageDays, baselinePoints: prior.length
+    };
 
     const peak = recent.filter(p => p.t < end - 2 * U.DAY).reduce((a, b) => (!a || b.price > a.price ? b : a), null);
     if (peak && peak.price >= baseline * 1.08 && current <= peak.price * 0.95)
@@ -759,7 +1009,7 @@ const Analysis = (() => {
       res.signals.push({ code: 'claim-gap', text: `تخفیف ادعایی ${U.fmtPct(claimedPct * 100)} است اما نسبت به قیمت پایه فقط ${U.fmtPct(Math.max(0, realDrop) * 100)} کاهش دیده می‌شود.` });
 
     if (res.signals.length) { res.verdict = 'rise-signal'; res.reasons.push('نشانه‌هایی از افزایش قیمت یا مرجع قیمتی بالاتر پیش از تخفیف دیده می‌شود؛ این به‌تنهایی اثبات تخلف نیست (ممکن است تغییر فروشنده، موجودی یا گارانتی باشد).'); }
-    else if (realDrop >= 0.05) { res.verdict = 'confirmed'; res.reasons.push(`قیمت فعلی ${U.fmtPct(realDrop * 100)} پایین‌تر از قیمت پایهٔ ${U.toFa(prior.length)} روز قبل‌تر است و نشانهٔ افزایش پیش از تخفیف دیده نشد.`); }
+    else if (realDrop >= 0.05) { res.verdict = 'confirmed'; res.reasons.push(`قیمت فعلی ${U.fmtPct(realDrop * 100)} پایین‌تر از میانهٔ ${U.toFa(prior.length)} نقطهٔ تاریخیِ پیش از ۱۴ روز اخیر است؛ این فقط کاهش ثبت‌شده را نشان می‌دهد و به‌تنهایی اثبات تخلف یا اعتبار یک کمپین نیست.`); }
     else { res.verdict = 'insufficient'; res.detail = 'no-drop'; res.reasons.push('داده کافی است اما کاهش معناداری (≥۵٪) نسبت به قیمت پایه دیده نمی‌شود؛ تخفیف تأییدشده‌ای وجود ندارد.'); }
     if (st.sellers > 1) res.reasons.push(`برندهٔ «خرید» در این بازه ${U.toFa(st.sellers)} فروشندهٔ مختلف بوده؛ قیمت روزانه ممکن است بین فروشنده‌ها جابه‌جا شده باشد.`);
     if (st.span < 90) res.reasons.push(`بازهٔ واقعی داده ${U.toFa(st.span)} روز است (کمتر از ۹۰ روز).`);
@@ -794,7 +1044,7 @@ const Analysis = (() => {
     else if (best) { tone = 'good'; headline = 'قیمت این صفحه رقابتی است'; }
     return { tone, headline, points, caveats };
   }
-  return { valid, stats, inspect, advise, confidenceOf };
+  return { valid, stats, inspect, inspectMarket, advise, confidenceOf };
 })();
 
 
@@ -804,10 +1054,11 @@ const App = (() => {
   const state = {
     product: null,            // Model.product
     key: '',
-    offers: [],               // Model.offer[] from all sources
+    offers: [],               // exact/high-confidence Model.offer[]
+    possibleOffers: [],       // weak or incomplete matches, never merged into exact results
     sources: {},              // id -> {status, count, note, error, ts, nearMiss}
     dk: null,                 // parsed Digikala product record
-    chart: null, chartError: '', chartLoading: false, variantIdx: 0, variantExact: false,
+    chart: null, chartError: '', chartLoading: false, variantIdx: 0, variantExact: false, variantManual: false,
     range: 90, tab: 'compare', running: false, sort: 'price', trustedOnly: false, banner: '',
     dkFetching: false, dkTs: 0, historyCooldownUntil: 0, historyCooldownNote: ''
   };
@@ -824,7 +1075,7 @@ const App = (() => {
     p.key = keyFor(p);
     // keep a manual price if extraction failed
     if (!p.price && prev && prev.key === p.key && prev.priceSource === 'دستی') { p.price = prev.price; p.priceSource = 'دستی'; }
-    if (state.key && state.key !== p.key) { state.offers = []; state.sources = {}; state.chart = null; state.chartError = ''; state.dk = null; state.dkTs = 0; state.dkFetching = false; state.historyCooldownUntil = 0; state.historyCooldownNote = ''; }
+    if (state.key && state.key !== p.key) { state.offers = []; state.possibleOffers=[]; state.sources = {}; state.chart = null; state.chartError = ''; state.dk = null; state.dkTs = 0; state.dkFetching = false; state.historyCooldownUntil = 0; state.historyCooldownNote = ''; state.variantIdx = 0; state.variantExact = false; state.variantManual = false; }
     state.product = p; state.key = p.key;
     const rec = Store.touchProduct(p.key, { host: p.host, pid: p.id, title: p.title || '', url: p.url, variantTitle: x.color || '', variantId: p.variantId });
     // Only trustworthy readings enter local history (page still loading / weak heuristics would pollute it).
@@ -846,7 +1097,7 @@ const App = (() => {
     try {
       state.dk = await Sources.dk.product(p.id, p.variantId);
       const d = state.dk;
-      if (d) p.altTitles = [d.title, d.titleEn].filter(Boolean);
+      if (d) { p.altTitles = [d.title, d.titleEn].filter(Boolean); p.brand=d.brand||p.brand||''; }
       if (d && d.chosen) {
         p.seller = d.chosen.seller; p.warranty = d.chosen.warranty; p.variantTitle = d.chosen.title;
         if (!p.oldPrice && d.chosen.rrp) p.oldPrice = d.chosen.rrp;
@@ -868,13 +1119,15 @@ const App = (() => {
       const preferred = [state.dk?.chosen?.title, p.variantTitle, color, Extract.selectedColor()].filter(Boolean);
       const pick = Sources.dk.pickVariant(state.chart, preferred);
       state.variantIdx = pick ? Math.max(0, state.chart.variants.indexOf(pick.variant)) : 0; state.variantExact = !!(pick && pick.exact);
+      state.variantManual = false;
       Log.info('history', `بازهٔ داده: ${state.chart.range ? state.chart.range.days + ' روز' : '—'}, واریانت‌ها: ${state.chart.variants.length}`);
     } catch (e) {
       state.chart = null;
       const retryMs = e.retryAfterMs > 0 ? e.retryAfterMs : (e.status === 429 ? 90000 : 20000);
       state.historyCooldownUntil = Date.now() + retryMs; state.historyCooldownNote = e.status === 429 ? 'rate-limit' : 'error';
       state.chartError = e.status === 429 ? `محدودیت نرخ دیجی‌کالا (HTTP 429)؛ تا ${Math.ceil(retryMs / 1000)} ثانیهٔ دیگر دوباره تلاش نمی‌شود` : e.message;
-      Log.error('history', e.message + (e.retryAfterMs ? ` (Retry-After: ${Math.round(e.retryAfterMs / 1000)}s)` : ''));
+      const message = e.message + (e.retryAfterMs ? ` (Retry-After: ${Math.round(e.retryAfterMs / 1000)}s)` : '');
+      if (e.status === 429) Log.warn('history', message); else Log.error('history', message);
     }
     state.chartLoading = false; emit();
   }
@@ -883,15 +1136,19 @@ const App = (() => {
     if (state.running) return;
     const p = state.product || await refreshProduct();
     if (!p.title) { state.banner = 'نام محصول در این صفحه پیدا نشد.'; emit(); return; }
-    state.banner = ''; state.running = true; state.offers = []; state.sources = {};
+    state.banner = ''; state.running = true; state.offers = []; state.possibleOffers=[]; state.sources = {};
     const reg = Sources.registry, cfg = settings().sources;
     for (const id of Object.keys(reg)) state.sources[id] = { status: reg[id].implemented ? (cfg[id] ? 'loading' : 'off') : 'unavailable', count: 0, note: reg[id].implemented ? '' : reg[id].note };
     emit();
-    await Promise.all(Object.keys(reg).filter(id => reg[id].implemented && cfg[id]).map(async id => {
+    await Promise.all(Object.keys(reg).filter(id => reg[id].implemented && cfg[id] !== false).map(async id => {
       try {
         const r = await reg[id].fetch(p, opts);
-        state.sources[id] = { status: r.status, count: r.offers.length, note: r.note || '', nearMiss: r.nearMiss || [], candidates: r.candidates || [], chosenKey: r.chosenKey || '', query: r.query || '', tried: r.tried || [], ts: Date.now() };
-        state.offers.push(...r.offers);
+        const receivedAt=Date.now();
+        state.sources[id] = { status: r.status, count: r.offers.length, note: r.note || '', nearMiss: r.nearMiss || [], candidates: r.candidates || [], chosenKey: r.chosenKey || '', query: r.query || '', tried: r.tried || [], ts: receivedAt };
+        for(const offer of r.offers||[]) { offer.retrievedAt=receivedAt; offer.priceRecordedAt=offer.priceRecordedAt||null; }
+        const isExact=o=>o.matchLevel==='high'&&!(o.flags||[]).some(f=>['partial-model','no-model-code','low-coverage','suspicious','model-mismatch','spec-mismatch','ambiguous-spec','variant-unconfirmed','condition-mismatch'].includes(f));
+        state.offers=LocalTools.mergeOffers(state.offers.concat((r.offers||[]).filter(isExact)));
+        state.possibleOffers=LocalTools.mergeOffers(state.possibleOffers.concat((r.offers||[]).filter(o=>!isExact(o))));
       } catch (e) { state.sources[id] = { status: 'error', count: 0, error: e.message, ts: Date.now() }; Log.error(id, e.message); }
       emit();
     }));
@@ -904,7 +1161,9 @@ const App = (() => {
     state.running = true; emit();
     try {
       const r = await Sources.torob.fetch(p, { query: st.query, pickKey: key });
-      state.offers = state.offers.filter(o => o.sourceId !== 'torob').concat(r.offers);
+      const isExact=o=>o.matchLevel==='high'&&!(o.flags||[]).some(f=>['partial-model','no-model-code','low-coverage','suspicious','model-mismatch','spec-mismatch','ambiguous-spec','variant-unconfirmed','condition-mismatch'].includes(f));
+      state.offers = LocalTools.mergeOffers(state.offers.filter(o => !(o.sources||[o.sourceId]).includes('torob')).concat(r.offers.filter(isExact)));
+      state.possibleOffers=LocalTools.mergeOffers(state.possibleOffers.filter(o => !(o.sources||[o.sourceId]).includes('torob')).concat(r.offers.filter(o=>!isExact(o))));
       state.sources.torob = { ...st, status: r.status, count: r.offers.length, note: r.note, candidates: r.candidates, chosenKey: r.chosenKey || key, ts: Date.now(), error: '' };
     } catch (e) { state.sources.torob = { ...st, status: 'error', error: e.message }; Log.error('torob', e.message); }
     state.running = false; emit();
@@ -941,7 +1200,15 @@ const App = (() => {
   }
   function inspector() {
     const pts = combinedHistoryPoints(); const p = state.product || {};
-    return Analysis.inspect(pts, { currentPrice: p.price, claimedOld: p.oldPrice });
+    const variantCount = state.chart?.variants.length || 0;
+    const hostKey = Extract.matchKnownSite(p.host || '') || '';
+    const result=Analysis.inspect(pts, {
+      currentPrice: p.price, claimedOld: p.oldPrice,
+      variantCount,
+      variantVerified: variantCount <= 1 || state.variantExact || state.variantManual
+    });
+    result.market=Analysis.inspectMarket(p.price,state.offers,{excludeSeller:hostKey});
+    return result;
   }
   function advice() {
     const p = state.product || {}; const pts = combinedHistoryPoints();
@@ -1008,7 +1275,7 @@ const Exporter = (() => {
     for (const x of (p?.local || [])) rows.push([key, p?.title || '', new Date(x.t).toISOString(), x.p, 'local', x.src || 'local']);
     return rows.map(r => r.map(q).join(',')).join('\n');
   }
-  const jsonAll = extra => JSON.stringify({ app: 'تخفیف‌سنج 15.2.0', exportedAt: new Date().toISOString(), db: Store.get(), ...extra }, null, 2);
+  const jsonAll = extra => JSON.stringify({ app: 'تخفیف‌سنج 15.4.5', exportedAt: new Date().toISOString(), db: Store.get(), ...extra }, null, 2);
   function parseCsv(text) {
     const out = []; const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean); if (!lines.length) return out;
     const head = lines[0].toLowerCase().split(',').map(s => s.trim().replace(/"/g, ''));
@@ -1026,11 +1293,15 @@ const Exporter = (() => {
     for (const r of rows) if (!have.has(r.t + ':' + r.p)) { p.local.push(r); n++; }
     p.local.sort((a, b) => a.t - b.t); Store.save(); return n;
   }
+  function downloadBlob(data, mime) {
+    if (typeof Blob === 'function' && data instanceof Blob) return data;
+    return new Blob(['\uFEFF' + String(data ?? '')], { type: (mime || 'text/csv') + ';charset=utf-8' });
+  }
   function download(name, text, mime) {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + text], { type: (mime || 'text/csv') + ';charset=utf-8' }));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(downloadBlob(text, mime));
     a.download = name; document.documentElement.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
-  return { csvFor, jsonAll, parseCsv, importLocal, download };
+  return { csvFor, jsonAll, parseCsv, importLocal, downloadBlob, download };
 })();
 
 
@@ -1041,10 +1312,12 @@ const UI = (() => {
   const CSS = `
 :host{all:initial;direction:rtl;font-family:Vazirmatn,"Noto Sans Arabic",Tahoma,system-ui,"Segoe UI",Arial,sans-serif;font-size:13px;line-height:1.55;position:fixed;z-index:2147483646}
 *{box-sizing:border-box;font-family:inherit}
-.dark{--bg:#0e1014;--panel:#15181e;--card:#1d222a;--ink:#f3f4f6;--mut:#a7abb4;--acc:#d4aa45;--acc2:#f0c65a;--on-acc:#15171b;--warn:#edbd58;--bad:#ed7777;--good:#78c99a;--good-soft:rgba(120,201,154,.1);--warn-soft:rgba(237,189,88,.11);--line:#343943;--shadow:0 16px 46px rgba(0,0,0,.52);--chart-official:#9a8ef0;--chart-label:#a7abb4;--chart-local:#f0c65a;--chart-min:#78c99a;--scroll-thumb:rgba(167,171,180,.48);--scroll-hover:rgba(240,198,90,.78)}
-.light{--bg:#fbf8ef;--panel:#fff;--card:#f7efd8;--ink:#201c10;--mut:#8a7a4e;--acc:#b8860b;--acc2:#8a6d00;--warn:#b45309;--bad:#dc2626;--line:#e8dcb5;--shadow:0 12px 40px rgba(120,96,20,.22);--chart-official:#8b5cf6;--chart-label:#a9a6d6;--chart-local:#fbbf24;--chart-min:#34d399;--scroll-thumb:rgba(138,122,78,.42);--scroll-hover:rgba(184,134,11,.72)}
+.dark{--bg:#0e1014;--panel:#15181e;--card:#1d222a;--ink:#f3f4f6;--mut:#a7abb4;--acc:#d4aa45;--acc2:#f0c65a;--on-acc:#15171b;--pill-ink:#15171b;--warn:#edbd58;--bad:#ed7777;--good:#78c99a;--good-soft:rgba(120,201,154,.1);--warn-soft:rgba(237,189,88,.11);--line:#343943;--shadow:0 16px 46px rgba(0,0,0,.52);--chart-official:#9a8ef0;--chart-label:#a7abb4;--chart-local:#f0c65a;--chart-min:#78c99a;--scroll-thumb:rgba(167,171,180,.48);--scroll-hover:rgba(240,198,90,.78)}
+.light{--bg:#fbf8ef;--panel:#fff;--card:#f7efd8;--ink:#201c10;--mut:#8a7a4e;--acc:#b8860b;--acc2:#8a6d00;--pill-ink:#fff;--warn:#b45309;--bad:#dc2626;--line:#e8dcb5;--shadow:0 12px 40px rgba(120,96,20,.22);--chart-official:#8b5cf6;--chart-label:#a9a6d6;--chart-local:#fbbf24;--chart-min:#34d399;--scroll-thumb:rgba(138,122,78,.42);--scroll-hover:rgba(184,134,11,.72)}
+.system{--bg:#fbfbfa;--panel:#fff;--card:#f2f4f3;--ink:#202523;--mut:#68716d;--acc:#337b66;--acc2:#236b56;--pill-ink:#fff;--warn:#a26320;--bad:#b44646;--line:#dce2df;--shadow:0 12px 40px rgba(0,0,0,.2);--chart-official:#7855b4;--chart-label:#68716d;--chart-local:#d28b25;--chart-min:#288862;--scroll-thumb:rgba(104,113,109,.42);--scroll-hover:rgba(51,123,102,.72)}
+@media(prefers-color-scheme:dark){.system{--bg:#101311;--panel:#171b19;--card:#222825;--ink:#f1f5f2;--mut:#a7b2ac;--acc:#78b69b;--acc2:#8bc9aa;--pill-ink:#17231d;--warn:#e3b15b;--bad:#ed8585;--line:#38413c;--shadow:0 16px 46px rgba(0,0,0,.52);--chart-official:#ad99e7;--chart-label:#a7b2ac;--chart-local:#e3b15b;--chart-min:#8bc9aa;--scroll-thumb:rgba(167,178,172,.48);--scroll-hover:rgba(139,201,170,.78)}}
 .wrap{color:var(--ink)}
-#pill{all:unset;cursor:pointer;display:inline-flex;gap:6px;align-items:center;padding:9px 16px;border-radius:999px;background:linear-gradient(135deg,#1a1a1a,#000);border:1px solid #d4af37;color:#f1c94e;font-weight:700;box-shadow:var(--shadow);user-select:none;font-family:inherit;font-size:13px}
+#pill{all:unset;cursor:pointer;display:inline-flex;gap:6px;align-items:center;padding:9px 16px;border-radius:999px;background:linear-gradient(135deg,var(--acc),var(--acc2));border:1px solid var(--line);color:var(--pill-ink,var(--on-acc,#fff));font-weight:700;box-shadow:var(--shadow);user-select:none;font-family:inherit;font-size:13px}
 #pill:hover{filter:brightness(1.1)}
 #panel{position:relative;display:none;width:min(420px,calc(100vw - 20px));max-height:min(84vh,680px);flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
 #panel.open{display:flex}
@@ -1058,18 +1331,21 @@ input[type=text]{min-width:0}#q{flex:1}
 #panel.compact .meta{display:none}#panel.compact .price{font-size:16px;margin:0}#panel.compact .name{-webkit-line-clamp:1;font-size:12px}#panel.compact .hero{padding:6px 14px}
 #pill{touch-action:none}header{touch-action:none}
 header{cursor:move;padding:12px 14px 10px;background:linear-gradient(135deg,rgba(212,175,55,.18),rgba(0,0,0,.25));border-bottom:1px solid var(--line);position:relative}
-.bf-badge{display:inline-block;margin-right:6px;padding:1px 8px;border-radius:999px;background:linear-gradient(135deg,#d4af37,#f1c94e);color:#111;font-size:10px;font-weight:800;vertical-align:middle}
 .brand{font-weight:800;font-size:15px;letter-spacing:.2px}.brand b{color:var(--acc2)}
-.credit{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center;margin-top:5px}
-.credit.primary-links .cr{flex:1 1 145px;min-width:0;min-height:44px;justify-content:center;padding:6px 10px;white-space:nowrap}
-.credit.secondary-link{margin-top:3px}
-.credit.secondary-link .cr{min-height:32px;padding:3px 10px}
+.credit{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center;margin-top:4px}
+.credit.primary-links .cr{flex:0 1 auto;min-width:0;min-height:30px;justify-content:center;padding:4px 10px;white-space:nowrap;font-size:10.5px}
+.foot-credits{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:7px auto 4px;max-width:350px}
+.credit-card{display:flex;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:5px 8px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);text-decoration:none;line-height:1.45}
+.credit-card span{font-size:9px;color:var(--mut)}
+.credit-card strong{font-size:10.5px;font-weight:700;direction:ltr;unicode-bidi:isolate}
+.credit-card:hover{border-color:var(--acc);transform:translateY(-1px)}
+.trustline{display:flex;justify-content:center;align-items:center;gap:5px;margin:3px 0;color:var(--mut);font-size:9.5px}
+.trustline .trust-dot{width:6px;height:6px;border-radius:50%;background:var(--acc2)}
 .cr{all:unset;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:3px 10px;border-radius:10px;font-size:11px;border:1px solid var(--line);color:var(--ink);background:var(--card);font-family:inherit;text-decoration:none}
 .cr small{color:var(--mut);font-size:10px}.cr:hover{border-color:var(--acc)}
 .cr.site{background:linear-gradient(135deg,#d4af37,#f1c94e);border-color:transparent;color:#1a1400;font-weight:800;box-shadow:0 2px 10px rgba(212,175,55,.3)}
 .dark .cr.site{background:linear-gradient(135deg,#f0c65a,#d4aa45);color:#17191d}
 .cr.telegram{font-weight:700}
-.cr.orig{font-size:10.5px;padding:3px 9px;opacity:.85}
 .x{all:unset;cursor:pointer;position:absolute;left:10px;top:10px;width:26px;height:26px;border-radius:8px;text-align:center;line-height:26px;color:var(--mut);font-size:15px}.x:hover{background:var(--card);color:var(--ink)}
 .x2{left:40px}.x3{left:70px}
 .hero{padding:10px 14px;border-bottom:1px solid var(--line)}
@@ -1086,7 +1362,8 @@ header{cursor:move;padding:12px 14px 10px;background:linear-gradient(135deg,rgba
 .body::-webkit-scrollbar-thumb:hover{background:var(--scroll-hover);border-width:1px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:9px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.btn{all:unset;cursor:pointer;padding:7px 12px;border-radius:10px;background:var(--acc);color:#fff;font-weight:700;font-size:12px;text-align:center;font-family:inherit}
+.btn{all:unset;cursor:pointer;padding:7px 12px;border-radius:10px;background:linear-gradient(135deg,var(--acc2),var(--acc));color:#fff;font-weight:700;font-size:12px;text-align:center;font-family:inherit;box-shadow:0 2px 6px rgba(0,0,0,.12);transition:filter .14s ease,transform .14s ease,box-shadow .14s ease}
+.btn:hover:not([disabled]){filter:brightness(1.07);transform:translateY(-1px);box-shadow:0 4px 10px rgba(0,0,0,.18)}.btn:active:not([disabled]){transform:translateY(0);box-shadow:none}
 .btn.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}.btn.bad{background:var(--bad)}.btn[disabled]{opacity:.5;cursor:default}
 .btns{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
 .chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:10.5px;border:1px solid var(--line);color:var(--mut)}
@@ -1105,12 +1382,11 @@ label.ck{display:flex;gap:6px;align-items:center;margin:5px 0;font-size:12px}
 ul{margin:4px 0 0;padding:0 16px}li{margin:3px 0}
 .log{font-family:ui-monospace,Consolas,monospace;font-size:10.5px;direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all;color:var(--mut)}.log .e{color:var(--bad)}.log .w{color:var(--warn)}
 svg text{font-family:inherit}
-.foot{padding:7px 14px;border-top:1px solid var(--line);font-size:10px;color:var(--mut);text-align:center}
+.foot{padding:7px 12px 9px;border-top:1px solid var(--line);font-size:9.5px;color:var(--mut);text-align:center;background:linear-gradient(180deg,var(--panel),var(--bg))}
+.foot-note{font-size:9px;color:var(--mut)}
 :focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
-.dark #pill{background:linear-gradient(145deg,#20242c,#0c0e12);border-color:#d4aa45;color:#f0c65a}
-.dark header{background:linear-gradient(135deg,rgba(240,198,90,.13),rgba(18,20,25,.12))}
-.dark .bf-badge{background:linear-gradient(135deg,#f0c65a,#d4aa45);color:#17191d;letter-spacing:.35px}
-.dark .cr.site{box-shadow:0 2px 10px rgba(212,170,69,.22)}
+textarea{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;line-height:1.55}
+.dark header{background:linear-gradient(135deg,rgba(93,143,118,.15),rgba(18,20,25,.12))}
 .dark .tab.on,.dark .btn:not(.sec):not(.bad){background:var(--acc2);color:var(--on-acc)}
 .dark .btn.bad{color:#231516}
 .dark .good,.dark .chip.good{color:var(--good)}
@@ -1149,12 +1425,13 @@ svg text{font-family:inherit}
   function tabCompare() {
     const p = S.product || {}, srcs = S.sources; let h = '';
     h += `<div class="btns"><button class="btn" data-act="compare" ${S.running ? 'disabled' : ''}>${S.running ? 'در حال مقایسه…' : 'شروع مقایسه'}</button><button class="btn sec" data-act="reread">بازخوانی صفحه</button><button class="btn sec" data-act="manual">ثبت دستی قیمت</button></div>`;
-    h += `<div class="row" style="margin-bottom:8px;gap:6px"><input type="text" id="q" placeholder="جست‌وجوی دستی در ترب (اختیاری)" value="${U.esc(S.manualQuery || '')}"><button class="btn sec" data-act="manualSearch">جست‌وجو</button></div>`;
+    h += `<div class="row" style="margin-bottom:8px;gap:6px"><input type="text" id="q" placeholder="جست‌وجوی دستی در منابع فعال (اختیاری)" value="${U.esc(S.manualQuery || '')}"><button class="btn sec" data-act="manualSearch">جست‌وجو</button></div>`;
     const chips = Object.keys(Sources.registry).map(id => { const r = Sources.registry[id], st = srcs[id] || { status: Store.get().settings.sources[id] && r.implemented ? 'idle' : (r.implemented ? 'off' : 'unavailable') }; const [lbl, cl] = STATUS[st.status] || ['آماده', '']; return `<span class="chip ${cl}" title="${U.esc(st.error || st.note || r.note)}">${U.esc(r.label)}: ${lbl}${st.count ? ' · ' + U.toFa(st.count) : ''}</span>`; }).join(' ');
     h += `<div style="margin-bottom:9px">${chips}</div>`;
+    if (srcs.pasavard && srcs.pasavard.count) h += `<div class="muted" style="margin-bottom:8px">شفاف‌سازی: پیوندهای خرید پس‌آورد ارجاعی (affiliate) هستند؛ قیمت آخرین ثبت این منبع است و ممکن است تا زمان خرید تغییر کند.</div>`;
     const tr = srcs.torob; if (tr && tr.candidates && tr.candidates.length > 1) h += `<div class="card"><div class="muted" style="margin-bottom:4px">محصول تطبیق‌یافته در ترب — اگر رنگ/مدل دیگری مدنظر است تغییر دهید</div><select data-sel="cand" style="width:100%">${tr.candidates.map(c => `<option value="${U.esc(c.key)}" ${c.key === tr.chosenKey ? 'selected' : ''}>${U.esc(c.title.slice(0, 60))} · ${U.fmt(c.price)}</option>`).join('')}</select></div>`;
     if (tr && tr.tried && tr.tried.length > 1) h += `<div class="muted" style="margin-bottom:6px">جست‌وجوی چندمرحله‌ای: ${U.toFa(tr.tried.length)} عبارت امتحان شد؛ عبارت موفق: «${U.esc(tr.query)}»</div>`;
-    for (const id of Object.keys(srcs)) { const st = srcs[id]; if (st.error) h += `<div class="banner">خطای ${U.esc(Sources.registry[id].label)}: ${U.esc(st.error)} — سایر منابع و موتور اصلی فعال می‌مانند.</div>`; }
+    for (const id of Object.keys(srcs)) { const st = srcs[id], label=Sources.registry[id].label; if (st.error) h += `<div class="banner">خطای ${U.esc(label)}: ${U.esc(st.error)} — سایر منابع و موتور اصلی فعال می‌مانند.</div>`; else if(['empty','no-match'].includes(st.status)) h+=`<div class="card muted"><b>${U.esc(label)}: ${st.status==='empty'?'نتیجهٔ بدون فروشندهٔ فعال':'تطبیق پیدا نشد'}</b><div>${U.esc(st.note||'')}</div>${st.tried?.length?`<div>عبارت‌های جست‌وجو: ${st.tried.map(U.esc).join(' ← ')}</div>`:''}</div>`; }
     let offers = S.offers.slice();
     if (S.trustedOnly) offers = offers.filter(o => o.matchLevel !== 'low');
     offers.sort((a, b) => S.sort === 'name' ? a.seller.localeCompare(b.seller, 'fa') : S.sort === 'desc' ? b.price - a.price : a.price - b.price);
@@ -1170,16 +1447,18 @@ svg text{font-family:inherit}
       else for (const o of shown) {
         const diff = p.price ? (o.price - p.price) / p.price * 100 : null, lv = LV[o.matchLevel] || ['', ''];
         const dd = diff == null ? '' : Math.abs(diff) < 0.5 ? '<span class="muted">هم‌قیمت با این صفحه</span>' : diff < 0 ? `<span class="good">${U.fmtPct(-diff)} ارزان‌تر · صرفه‌جویی ${U.fmt(p.price - o.price)}</span>` : `<span class="bad">${U.fmtPct(diff)} گران‌تر</span>`;
-        h += `<div class="card offer ${o.price === bestPrice && o.matchLevel !== 'low' ? 'best' : ''}"><div><b>${U.esc(o.seller)}</b> ${o.price === bestPrice && o.matchLevel !== 'low' ? '<span class="chip good">ارزان‌ترین</span>' : ''}<br>${dd}<br><span class="chip ${lv[1]}" title="${U.esc((o.flags || []).join(' | '))}">${lv[0]} · ${U.toFa(Math.round((o.matchConfidence || 0) * 100))}٪</span> <span class="chip">ارسال: نامشخص</span> ${o.flags.some(f => f.startsWith('dedup')) ? '<span class="chip">تکراری‌ها حذف شد</span>' : ''}<div class="muted">${U.esc(o.sourceId)} · ${new Date(o.ts).toLocaleTimeString('fa-IR')}</div></div><div style="text-align:left"><div class="pv">${U.fmt(o.price)} <small class="muted">تومان</small></div>${o.sellerUrl ? `<a href="${U.esc(o.sellerUrl)}" target="_blank" rel="noopener noreferrer">مشاهده فروشنده ↗</a>` : ''}</div></div>`;
+        h += `<div class="card offer ${o.price === bestPrice && o.matchLevel !== 'low' ? 'best' : ''}"><div><b>${U.esc(o.seller)}</b> ${o.price === bestPrice && o.matchLevel !== 'low' ? '<span class="chip good">کمترین قیمت بین نتایج بررسی‌شده</span>' : ''}<br>${dd}<br><span class="chip ${lv[1]}" title="${U.esc((o.flags || []).join(' | '))}">${lv[0]} · ${U.toFa(Math.round((o.matchConfidence || 0) * 100))}٪</span> <span class="chip">ارسال: نامشخص</span> ${o.hasInstallments?'<span class="chip">امکان اقساط وجود دارد؛ قیمت بالا نقدی است</span>':''}<div class="muted">${U.esc((o.sources||[o.sourceId]).map(id=>({torob:'ترب',digikala:'دیجی‌کالا',basalam:'باسلام',emalls:'ایمالز'}[id]||id)).join('، '))} · دریافت: ${new Date(o.retrievedAt||o.ts).toLocaleString('fa-IR')} · ${o.priceRecordedAt ? 'زمان واقعی ثبت قیمت: '+new Date(o.priceRecordedAt).toLocaleString('fa-IR') : (o.priceTimeLabel ? 'برچسب منبع (ثبت قطعی نیست): '+U.esc(o.priceTimeLabel) : 'زمان ثبت قیمت: ارائه نشده')}</div></div><div style="text-align:left"><div class="pv">${U.fmt(o.price)} <small class="muted">تومان</small></div>${o.sellerUrl ? `<a href="${U.esc(o.sellerUrl)}" target="_blank" rel="noopener noreferrer">مشاهده فروشنده ↗</a>` : ''}</div></div>`;
       }
       if (offers.length > 5) h += `<div class="btns"><button class="btn sec" data-act="toggleAll">${S.showAll ? 'نمایش کمتر' : 'نمایش همهٔ ' + U.toFa(offers.length) + ' مورد'}</button></div>`;
     } else if (!S.running && Object.keys(srcs).length) h += '<div class="card muted">هیچ فروشندهٔ دیگری با تطبیق قابل‌اتکا یافت نشد. هیچ قیمت حدسی نمایش داده نمی‌شود.</div>';
     for (const id of Object.keys(srcs)) { const nm = srcs[id].nearMiss; if (nm && nm.length) h += `<div class="card muted"><b>نتایج ردشده (مدل متفاوت):</b><ul>${nm.map(n => `<li>${U.esc(n.title)} — ${U.esc(n.reason)}</li>`).join('')}</ul></div>`; }
+    if(S.possibleOffers?.length) h+=`<div class="card"><b class="warn">تطبیق‌های احتمالی — با فهرست دقیق ادغام نشده‌اند</b>${S.possibleOffers.map(o=>`<div class="card"><b>${U.esc(o.seller)}</b> · ${U.fmt(o.price)} تومان<div class="muted">${U.esc(o.matchTitle||'')} · ${U.esc(o.sourceId)} · اطمینان ${U.toFa(Math.round((o.matchConfidence||0)*100))}٪</div></div>`).join('')}</div>`;
+    if (S.offers.length) h+=`<div class="btns"><button class="btn sec" data-act="addCart">افزودن به سبد خرید</button></div><div class="muted">«کمترین قیمت» فقط بین پیشنهادهای دریافت‌شده است؛ هزینهٔ ارسال نامشخص است و موجودی/قیمت نهایی را در فروشگاه بررسی کنید.</div>`;
     if (!S.offers.length && !Object.keys(srcs).length) h += '<div class="card muted">برای دریافت قیمت فروشندگان «شروع مقایسه» را بزنید.</div>';
     return h;
   }
 
-  function tabHistory() {
+  function tabHistoryContent() {
     let h = '';
     if (!S.product || !S.product.id) return '<div class="card muted">تاریخچهٔ رسمی فقط برای صفحات دیجی‌کالا (dkp) در دسترس است. نقاط ثبت‌شدهٔ محلی در واچ‌لیست/خروجی قابل‌مشاهده‌اند.</div>' + localOnly();
     const cooldown = Math.max(0, Math.ceil((S.historyCooldownUntil - Date.now()) / 1000));
@@ -1193,7 +1472,7 @@ svg text{font-family:inherit}
     if (cooldown > 0 && !S.chartLoading) scheduleCountdownTick();
     if (S.chart) {
       const c = S.chart, v = App.selectedVariant();
-      if (c.variants.length > 1) h += `<div style="margin-bottom:6px"><select data-sel="variant">${c.variants.map((x, i) => `<option value="${i}" ${i === S.variantIdx ? 'selected' : ''}>${U.esc(x.title || 'واریانت ' + (i + 1))}</option>`).join('')}</select> <span class="chip ${S.variantExact ? 'good' : 'warn'}">${S.variantExact ? 'مطابق رنگ صفحه' : 'رنگ دقیق مشخص نشد'}</span></div>`;
+      if (c.variants.length > 1) h += `<div style="margin-bottom:6px"><select data-sel="variant">${c.variants.map((x, i) => `<option value="${i}" ${i === S.variantIdx ? 'selected' : ''}>${U.esc(x.title || 'واریانت ' + (i + 1))}</option>`).join('')}</select> <span class="chip ${S.variantManual ? 'warn' : S.variantExact ? 'good' : 'warn'}">${S.variantManual ? 'انتخاب دستی؛ با رنگ صفحه تطبیق دهید' : S.variantExact ? 'مطابق رنگ صفحه' : 'رنگ دقیق مشخص نشد'}</span></div>`;
       h += `<div class="card">${chart(officialValid, loc, S.range)}<div class="muted">خط بنفش: تاریخچهٔ رسمی · نقطه‌های طلایی: ثبت محلی همین محصول و رنگ · نقطهٔ سبز: کمینه</div></div>`;
       if (stats) h += `<div class="grid2"><div class="m"><span>کمترین قیمت در بازهٔ انتخابی</span><b>${U.fmt(stats.min)}</b></div><div class="m"><span>بیشترین قیمت</span><b>${U.fmt(stats.max)}</b></div><div class="m"><span>میانه</span><b>${U.fmt(stats.median)}</b></div><div class="m"><span>بازهٔ دارای داده</span><b>${U.toFa(stats.span)} روز · ${U.toFa(stats.count)} روز</b></div></div><div class="muted" style="margin-top:6px">نقطه‌های رسمی: ${U.toFa(officialValid.length)} · ثبت‌های محلی: ${U.toFa(loc.length)} · دادهٔ رسمی ممکن است فقط حدود یک ماه را پوشش دهد؛ سابقهٔ محلی از این پس به‌مرور کامل‌تر می‌شود. روزهای خالی درون‌یابی نمی‌شوند.</div>`;
       else h += '<div class="card muted">این واریانت نقطهٔ قابل‌فروش ندارد.</div>';
@@ -1206,18 +1485,30 @@ svg text{font-family:inherit}
   }
   const localOnly = () => { const p = Store.get().products[S.key], local = App.localHistoryPoints(); if (!p || !local.length) return ''; return `<div class="card"><b>نقاط ثبت‌شدهٔ محلی</b>${chart([], local, 365)}</div>`; };
 
-  function tabInspector() {
-    if (!S.chart) return '<div class="card muted">بازرس تخفیف به تاریخچهٔ رسمی دیجی‌کالا نیاز دارد؛ ابتدا تاریخچه دریافت شود.</div>';
-    const r = App.inspector(), T = { confirmed: 'تخفیف تأییدشده با داده کافی', 'rise-signal': 'نشانهٔ افزایش قیمت پیش از تخفیف', insufficient: r.detail === 'no-drop' ? 'تخفیف تأییدشده‌ای دیده نمی‌شود' : 'داده ناکافی برای نتیجه‌گیری' };
+  function tabInspectorContent() {
+    const points = App.combinedHistoryPoints();
+    const r = App.inspector(), T = {
+      confirmed: 'کاهش قیمت نسبت به سابقه دیده شد',
+      'rise-signal': 'نشانهٔ افزایش قیمت یا مرجع بالاتر دیده شد',
+      insufficient: r.detail === 'no-drop' ? 'کاهش معناداری نسبت به سابقه دیده نشد' : 'برای نتیجه‌گیری داده کافی نیست'
+    };
     const cf = { high: 'بالا', medium: 'متوسط', low: 'پایین', none: 'ندارد' }[r.confidence];
-    let h = `<div class="verdict v-${r.verdict}">${T[r.verdict]}<div class="muted" style="font-weight:400">میزان اطمینان تحلیل: ${cf}</div></div>`;
-    const n = r.numbers; if (n && n.baseline) h += `<div class="grid2"><div class="m"><span>قیمت پایه (میانهٔ پیش از ۱۴ روز اخیر)</span><b>${U.fmt(n.baseline)}</b></div><div class="m"><span>قیمت فعلی</span><b>${U.fmt(n.current)}</b></div><div class="m"><span>کاهش واقعی</span><b>${U.fmtPct(n.realDropPct)}</b></div><div class="m"><span>تخفیف ادعایی</span><b>${n.claimedPct == null ? '—' : U.fmtPct(n.claimedPct)}</b></div><div class="m"><span>کمترین دوره</span><b>${U.fmt(n.min)}</b></div><div class="m"><span>بیشترین دوره</span><b>${U.fmt(n.max)}</b></div></div>`;
+    const m=r.market||Analysis.inspectMarket(S.product?.price,S.offers);
+    const mv={ 'below-median':'کمتر از میانهٔ نتایج','above-median':'بیشتر از میانهٔ نتایج','at-median':'برابر میانهٔ نتایج',insufficient:'هنوز دادهٔ کافی نیست' }[m.verdict];
+    let h = `<div class="card"><b>بررسی همین جست‌وجو</b><div class="verdict v-${m.verdict==='below-median'?'confirmed':m.verdict==='above-median'?'rise-signal':'insufficient'}">${mv}<div class="muted" style="font-weight:400">${U.esc(m.note)}</div></div>${m.count?`<div class="grid2"><div class="m"><span>فروشندهٔ مستقل دقیق و موجود</span><b>${U.toFa(m.count)}</b></div><div class="m"><span>میانهٔ قیمت‌های فعلی</span><b>${U.fmt(m.median)} تومان</b></div><div class="m"><span>کمترین بین نتایج</span><b>${U.fmt(m.min)} تومان</b></div><div class="m"><span>قیمت همین صفحه</span><b>${m.current?U.fmt(m.current)+' تومان':'—'}</b></div></div>`:''}<div class="muted" style="margin-top:5px">این بررسی از پیشنهادهای همین نوبت استفاده می‌کند و سابقه یا واقعی‌بودن تخفیف را اثبات نمی‌کند.</div></div>`;
+    h += `<div class="card"><b>روند تاریخی</b><div class="muted">${points.length?'تحلیل زیر به سابقهٔ قیمتی نیاز دارد.':'برای روند تاریخی هنوز دادهٔ کافی نیست؛ این موضوع مانع بررسی نتایج فعلی بالا نمی‌شود.'}</div></div>`;
+    if (!points.length) return h;
+    h += `<div class="verdict v-${r.verdict}">${T[r.verdict]}<div class="muted" style="font-weight:400">میزان اطمینان تحلیل: ${cf}</div></div>`;
+    if (S.chart && S.chart.variants.length > 1) h += `<div class="card"><label class="muted">واریانت تاریخچه را با رنگ همین صفحه تطبیق دهید</label><div style="margin-top:5px"><select data-sel="variant">${S.chart.variants.map((x, i) => `<option value="${i}" ${i === S.variantIdx ? 'selected' : ''}>${U.esc(x.title || 'واریانت ' + (i + 1))}</option>`).join('')}</select> <span class="chip ${S.variantManual ? 'warn' : S.variantExact ? 'good' : 'warn'}">${S.variantManual ? 'انتخاب دستی' : S.variantExact ? 'تطبیق خودکار' : 'تطبیق نامطمئن'}</span></div></div>`;
+    const n = r.numbers;
+    if (n && n.baseline) h += `<div class="grid2"><div class="m"><span>قیمت پایه · میانهٔ داده‌های پیش از ۱۴ روز اخیر</span><b>${U.fmt(n.baseline)}</b></div><div class="m"><span>${S.product?.price > 0 ? 'قیمت فعلی صفحه' : 'آخرین قیمت ثبت‌شده'}</span><b>${U.fmt(n.current)}</b></div><div class="m"><span>تغییر نسبت به پایه</span><b>${U.fmtPct(n.realDropPct)}</b></div><div class="m"><span>تخفیف ادعایی</span><b>${n.claimedPct == null ? '—' : U.fmtPct(n.claimedPct)}</b></div><div class="m"><span>کمترین قیمت دوره</span><b>${U.fmt(n.min)}</b></div><div class="m"><span>بیشترین قیمت دوره</span><b>${U.fmt(n.max)}</b></div></div><div class="muted" style="margin-top:6px">آخرین نقطه: ${U.faDate(n.latest)} · ${U.toFa(n.ageDays)} روز پیش · ${U.toFa(n.baselinePoints || 0)} نقطه برای پایه</div>`;
     if (r.signals.length) h += `<div class="card"><b class="warn">نشانه‌ها</b><ul>${r.signals.map(s => `<li>${U.esc(s.text)}</li>`).join('')}</ul></div>`;
-    h += `<div class="card muted"><ul>${r.reasons.map(x => `<li>${U.esc(x)}</li>`).join('')}</ul></div>`;
+    h += `<div class="card muted"><b>روش کار و محدودیت‌ها</b><ul><li>قیمت پایه، میانهٔ قیمت‌های قابل‌فروشِ ثبت‌شده تا ۱۴ روز پیش از آخرین داده است؛ حداقل ۱۰ نقطه در ۲۱ روز و ۵ نقطه برای پایه لازم است.</li><li>بازرس جهش بیش از ۸٪ پیش از دورهٔ اخیر و اختلاف مرجع/تخفیف ادعایی را علامت می‌زند. این‌ها نشانه‌اند، نه اثبات تخلف.</li><li>قیمت فروشنده، موجودی یا گارانتی ممکن است عوض شده باشد؛ دادهٔ قدیمی یا واریانت نامطمئن نتیجهٔ قطعی نمی‌دهد.</li></ul></div>`;
+    if (r.reasons.length) h += `<div class="card muted"><ul>${r.reasons.map(x => `<li>${U.esc(x)}</li>`).join('')}</ul></div>`;
     return h;
   }
 
-  function tabWatch() {
+  function tabWatchContent() {
     const db = Store.get(), cur = S.key && db.products[S.key]; let h = '';
     if (cur) h += `<div class="card"><label class="ck"><input type="checkbox" data-ck="watch" ${cur.watch ? 'checked' : ''}>این محصول را در واچ‌لیست نگه دار</label><div class="row" style="margin-top:6px"><span class="muted">قیمت هدف (تومان)</span><span><input type="number" id="tgt" min="0" value="${cur.target || ''}"> <button class="btn" data-act="setTarget">ثبت</button></span></div></div>`;
     const list = Object.values(db.products).filter(p => p.watch);
@@ -1229,8 +1520,8 @@ svg text{font-family:inherit}
 
   function tabSettings() {
     const st = Store.get().settings; let h = '';
-    h += `<div class="card"><label class="ck"><input type="checkbox" data-set="theme">تم روشن</label><label class="ck"><input type="checkbox" data-set="snap" ${st.snap ? 'checked' : ''}>چسبیدن به لبه‌های صفحه هنگام جابه‌جایی</label><label class="ck"><input type="checkbox" data-set="productPageOnly" ${st.productPageOnly ? 'checked' : ''}>نمایش فقط در صفحهٔ محصول</label></div>`;
-    h += `<div class="card"><b>منابع قیمت</b>${Object.values(Sources.registry).map(r => `<label class="ck" title="${U.esc(r.note)}"><input type="checkbox" data-src="${r.id}" ${st.sources[r.id] ? 'checked' : ''} ${r.implemented ? '' : 'disabled'}>${U.esc(r.label)} ${r.implemented ? '' : '<span class="chip">پیاده‌سازی نشده</span>'}</label>`).join('')}<div class="muted">میانبر: Alt+Shift+G برای باز/بسته‌کردن پنل · مجوزهای شبکه فقط: ${Net.ALLOWED.join('، ')}</div></div>`;
+    h += `<div class="card"><label>پوسته <select data-sel="theme"><option value="system" ${st.theme==='system'?'selected':''}>پیروی از سیستم</option><option value="light" ${st.theme==='light'?'selected':''}>روشن</option><option value="dark" ${st.theme==='dark'?'selected':''}>تیره</option></select></label><label class="ck"><input type="checkbox" data-set="snap" ${st.snap ? 'checked' : ''}>چسبیدن به لبه‌های صفحه هنگام جابه‌جایی</label><label class="ck"><input type="checkbox" data-set="productPageOnly" ${st.productPageOnly ? 'checked' : ''}>نمایش فقط در صفحهٔ محصول</label></div>`;
+    h += `<div class="card"><b>منابع قیمت</b><div class="muted">ترب، باسلام و ایمالز با درخواست مستقیمِ فقط‌خواندنی از پس‌زمینهٔ افزونه بررسی می‌شوند؛ دادهٔ باسلام و ایمالز از endpointهای وب‌سایتشان است و ممکن است تغییر کند. زمان دریافت با زمان به‌روزرسانی‌ای که منبع گزارش می‌کند جدا نمایش داده می‌شود.</div><div class="muted" style="margin-top:5px">میانبر پنل: Alt+Shift+G</div></div>`;
     h += `<div class="card"><b>هشدار قیمت</b><label class="ck"><input type="checkbox" data-set="alertsEnabled" ${st.alerts.enabled ? 'checked' : ''}>فعال</label><div class="row"><span class="muted">فاصلهٔ بررسی (دقیقه، حداقل ۱۵)</span><input type="number" id="ival" min="15" value="${st.alerts.intervalMin}" style="width:80px"></div></div>`;
     h += `<div class="card"><b>داده‌ها</b><div class="btns"><button class="btn sec" data-act="expCsv">خروجی CSV</button><button class="btn sec" data-act="expJson">خروجی JSON</button><button class="btn sec" data-act="impCsv">ورود CSV</button><button class="btn bad" data-act="clearProd">پاک‌کردن تاریخچهٔ محلی این محصول</button><button class="btn bad" data-act="clearAll">پاک‌کردن همه</button></div><input type="file" id="file" accept=".csv" style="display:none"></div>`;
     return h;
@@ -1239,33 +1530,53 @@ svg text{font-family:inherit}
   function tabLog() {
     const legacy = ['ghpro12-host', 'ghafel-pc-btn', 'ghafel-pc-panel'].filter(id => document.getElementById(id));
     let h = legacy.length ? `<div class="banner">نسخه‌های قدیمی هم‌زمان فعال‌اند (${legacy.join('، ')}). در Tampermonkey آن‌ها را غیرفعال کنید تا فقط یک پنل بماند.</div>` : '';
-    h += `<div class="card muted">نسخه ۱۵.۱.۰ (Black Friday) · محصول: ${U.esc(S.key)} · منبع قیمت: ${U.esc((S.product || {}).priceSource || '—')}${(S.product || {}).priceNote ? ' · ' + U.esc(S.product.priceNote) : ''}</div>`;
+    h += `<div class="card muted">نسخه ۱۵.۴.۴ · محصول: ${U.esc(S.key)} · منبع قیمت: ${U.esc((S.product || {}).priceSource || '—')}${(S.product || {}).priceNote ? ' · ' + U.esc(S.product.priceNote) : ''}</div>`;
     h += `<div class="card log">${Log.all().slice(-60).reverse().map(e => `<div class="${e.level === 'error' ? 'e' : e.level === 'warn' ? 'w' : ''}">${new Date(e.t).toLocaleTimeString('en-GB')} [${U.esc(e.scope)}] ${U.esc(e.msg)}</div>`).join('') || 'بدون رویداد'}</div>`;
     return h;
   }
 
-  const TABS = [['compare', 'مقایسه'], ['history', 'تاریخچه'], ['inspect', 'بازرس تخفیف'], ['watch', 'واچ‌لیست'], ['settings', 'تنظیمات'], ['log', 'عیب‌یابی']];
+  function tabNotes() { const n=S.key?LocalTools.note(S.key):''; return `<div class="card"><b>یادداشت این کالا</b><div class="muted">این یادداشت روی همین مرورگر ذخیره و با شناسهٔ همین محصول نگهداری می‌شود.</div><textarea id="noteText" rows="7" style="width:100%;margin-top:8px;resize:vertical">${U.esc(n)}</textarea><div class="btns"><button class="btn" data-act="saveNote">ذخیره</button><button class="btn sec" data-act="deleteNote">پاک‌کردن یادداشت</button><button class="btn sec" data-act="exportNotes">خروجی یادداشت‌ها</button><button class="btn sec" data-act="importNotes">بازیابی یادداشت‌ها</button></div><input type="file" id="noteFile" accept=".json,application/json" style="display:none"></div>`; }
+  const viewNav=(items,active)=>`<nav class="tabs" style="padding:0 0 8px;margin-bottom:8px">${items.map(([k,l])=>`<button class="tab ${active===k?'on':''}" data-view="${k}">${l}</button>`).join('')}</nav>`;
+  function tabHistory(){const view=S.historyView||'market';return viewNav([['market','بازرس نتایج فعلی'],['history','تاریخچهٔ قیمت']],view)+(view==='history'?tabHistoryContent():tabInspectorContent());}
+  function tabWatch(){const view=S.followView||'watch';return viewNav([['watch','پیگیری قیمت'],['notes','یادداشت کالا']],view)+(view==='notes'?tabNotes():tabWatchContent());}
+  function tabTools(){const view=S.toolsView||'basket';return viewNav([['basket','سبد خرید'],['share','اشتراک و گزارش'],['log','عیب‌یابی']],view)+({basket:tabBasket,share:tabShare,log:tabLog}[view]||tabBasket)();}
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) { try { await navigator.clipboard.writeText(String(text)); return true; } catch {} }
+    const box=document.createElement('textarea'); box.value=String(text); box.setAttribute('readonly',''); box.style.cssText='position:fixed;left:-10000px;top:0;opacity:0';
+    document.documentElement.appendChild(box); box.focus(); box.select(); let ok=false;
+    try { ok=!!document.execCommand?.('copy'); } finally { box.remove(); }
+    if(!ok) throw new Error('کپی خودکار در این مرورگر در دسترس نیست؛ متن را انتخاب و دستی کپی کنید');
+    return true;
+  }
+  function tabShare() { return `<div class="card"><b>اشتراک‌گذاری نتیجه</b><div class="muted">کارت از نتیجهٔ مقایسهٔ فعلی ساخته می‌شود. قیمت‌ها و موجودی را پیش از خرید در فروشگاه بررسی کنید.</div><div class="btns"><button class="btn" data-act="sharePng">ساخت و دانلود کارت PNG</button><button class="btn sec" data-act="copyShare">کپی متن و لینک</button><button class="btn sec" data-act="shareSystem">اشتراک‌گذاری سیستم</button></div></div><div class="card"><b>گزارش خطا</b><label>نوع گزارش <select id="reportType"><option>قیمت اشتباه</option><option>تطبیق اشتباه</option><option>لینک خراب</option><option>ایراد رابط</option></select></label><textarea id="reportText" rows="9" style="width:100%;margin-top:8px;resize:vertical">${U.esc(LocalTools.reportText({product:S.product,offers:S.offers,sources:S.sources,errorType:S.reportType||'قیمت اشتباه'}))}</textarea><div class="btns"><button class="btn sec" data-act="copyReport">کپی گزارش</button><button class="btn sec" data-act="downloadReport">دانلود TXT</button><a class="btn sec" href="https://t.me/RealMahdi_a" target="_blank" rel="noopener noreferrer">صفحهٔ پشتیبانی</a></div><div class="muted">ارسال خودکار انجام نمی‌شود. گزارش فقط پس از بازبینی و اقدام خودتان کپی یا ذخیره می‌شود؛ کوکی و اطلاعات ورود جمع‌آوری نمی‌شوند.</div></div>`; }
+  function tabBasket() { const c=Store.get().cart||{items:[],shipping:{}}, s=LocalTools.basketSummary(c); let h=`<div class="btns"><button class="btn" data-act="addCart" ${S.offers.length?'':'disabled'}>افزودن کالای فعلی (${U.toFa(S.offers.length)} پیشنهاد)</button></div>`;
+    if(!s.itemCount) return h+'<div class="card muted">سبد خالی است. برای افزودن کالا ابتدا نتیجهٔ واقعی مقایسه را دریافت کنید.</div>';
+    h+=c.items.map(i=>`<div class="card"><div class="row"><b>${U.esc(i.title||i.key)}</b><button class="btn sec" data-cart-rm="${U.esc(i.key)}">حذف</button></div><div class="row"><label>تعداد <input type="number" min="1" max="99" value="${i.qty}" data-cart-qty="${U.esc(i.key)}" style="width:75px"></label><span class="muted">${U.toFa(i.offers.filter(o=>o.matchLevel!=='low').length)} پیشنهاد ذخیره‌شده</span></div></div>`).join('');
+    h+='<div class="card"><b>هزینهٔ ارسال هر فروشگاه (یک‌بار برای سفارش)</b><div class="muted">هزینه را دستی وارد کنید؛ اگر خالی بماند، جمع نهایی آن فروشگاه نامشخص است. شرط ارسال رایگان را هم می‌توانید ثبت کنید.</div>';
+    h+=s.results.map(r=>`<div class="card"><b>${U.esc(r.seller)}</b><div class="row"><label>ارسال <input type="number" min="0" placeholder="نامشخص" value="${U.esc(c.shipping?.[r.key]?.cost??'')}" data-ship="${U.esc(r.key)}" data-ship-field="cost" style="width:95px"></label><label>رایگان از <input type="number" min="0" placeholder="اختیاری" value="${U.esc(c.shipping?.[r.key]?.freeAbove??'')}" data-ship="${U.esc(r.key)}" data-ship-field="freeAbove" style="width:100px"></label></div><div>${r.complete?`جمع قیمت کالاها: <b>${U.fmt(r.goods)}</b> · ${r.shipping==null?'جمع قیمت کالاها؛ ارسال نامشخص':`ارسال ${U.fmt(r.shipping)} · جمع سفارش ${U.fmt(r.total)}`}`:`سبد کامل نیست (${U.toFa(r.coverage)} از ${U.toFa(s.itemCount)} کالا)`}</div><div class="muted">منابع: ${U.esc(r.sources.join('، '))}</div>${r.lines.filter(x=>x.offer?.sellerUrl).map(x=>`<div class="muted">${U.esc(x.title)} · تعداد ${U.toFa(x.qty)} · <a href="${U.esc(x.offer.sellerUrl)}" target="_blank" rel="noopener noreferrer">لینک خرید ↗</a></div>`).join('')}</div>`).join('');
+    h+='</div>';
+    h+=`<div class="card"><b>خرید چندفروشگاهی</b><div>جمع قیمت کالاها: <b>${s.allItemsHaveOffer?U.fmt(s.splitGoods):'سبد ناقص است'}</b> · هزینهٔ ارسال بین فروشگاه‌ها نامشخص است.</div>${c.items.map(i=>{const o=i.offers.filter(x=>x.price>0&&x.matchLevel==='high').sort((a,b)=>a.price-b.price)[0];return `<div class="muted">${U.esc(i.title)} · ${o?`${U.fmt(o.price)} × ${U.toFa(i.qty)} در ${U.esc(o.seller)} ${o.sellerUrl?`· <a href="${U.esc(o.sellerUrl)}" target="_blank" rel="noopener noreferrer">لینک خرید ↗</a>`:''}`:'برای این کالا پیشنهاد دقیق نیست'}</div>`}).join('')}${s.completeStores.length?`<div class="muted">فروشگاه‌هایی که همهٔ کالاها را دارند: ${s.completeStores.map(x=>`${U.esc(x.seller)} (${x.total==null?'ارسال نامشخص':U.fmt(x.total)})`).join('، ')}</div>`:'<div class="muted">هیچ فروشگاهی همهٔ کالاهای سبد را پوشش نمی‌دهد.</div>'}</div>`; return h; }
+  const TABS = [['compare', 'مقایسه'], ['history', 'بررسی قیمت'], ['watch', 'پیگیری'], ['tools', 'ابزارها'], ['settings', 'تنظیمات']];
   let countdownTimer = null;
-  function scheduleCountdownTick() { if (countdownTimer) return; countdownTimer = setTimeout(() => { countdownTimer = null; if (S.tab === 'history') render(); }, 1000); }
+  function scheduleCountdownTick() { if (countdownTimer) return; countdownTimer = setTimeout(() => { countdownTimer = null; if (S.tab === 'history' && S.historyView==='history') render(); }, 1000); }
   function render() {
     if (!root) return; const st = Store.get().settings, p = S.product || {};
     const pn = $('#panel'); if (!pn) return;
     pn.classList.toggle('wide', !!st.wide);
     if (st.size) { pn.style.width = st.size.w + 'px'; pn.style.height = st.size.h + 'px'; pn.style.maxHeight = 'none'; } else { pn.style.width = pn.style.height = pn.style.maxHeight = ''; }
-    $('.wrap').className = 'wrap ' + (st.theme === 'light' ? 'light' : 'dark');
+    $('.wrap').className = 'wrap ' + (['light','dark','system'].includes(st.theme) ? st.theme : 'system');
     $('#name').textContent = Extract.coreTitle(p.title) || p.title || 'نام محصول شناسایی نشد';
     $('#name').setAttribute('title', p.title || '');
     $('#price').innerHTML = p.price ? `${U.fmt(p.price)} <small>تومان · ${U.esc(p.priceSource || '')}</small>` : '<span class="warn" style="font-size:16px">قیمت شناسایی نشد — «ثبت دستی قیمت»</span>';
     const dk = S.dk && S.dk.chosen;
     $('#meta').innerHTML = [p.oldPrice ? `قبل از تخفیف: <s>${U.fmt(p.oldPrice)}</s>` : '', p.seller ? 'فروشنده: ' + U.esc(p.seller) : '', p.warranty ? 'گارانتی: ' + U.esc(p.warranty) : '', dk && S.dk.lowest30dOfficial ? 'کمینهٔ ۳۰روزهٔ اعلامی دیجی‌کالا: ' + U.fmt(S.dk.lowest30dOfficial) : ''].filter(Boolean).join(' · ');
     $('#tabs').innerHTML = TABS.map(([k, l]) => `<button class="tab ${S.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('');
-    const body = { compare: tabCompare, history: tabHistory, inspect: tabInspector, watch: tabWatch, settings: tabSettings, log: tabLog }[S.tab]();
+    const body = { compare: tabCompare, history: tabHistory, watch: tabWatch, tools:tabTools, settings: tabSettings }[S.tab]();
     const keep = $('#body').scrollTop;
     const tamper = (typeof CreditGuard !== 'undefined' && CreditGuard.isOk() === false)
       ? '<div class="banner" style="background:rgba(248,113,113,.15);border-color:var(--bad);color:var(--bad)"><b>این نسخه تغییر داده شده و اعتبار سازندگان حذف/تغییر کرده است.</b> نسخهٔ اصلی: <a style="color:inherit" href="https://t.me/RealMahdi_a" target="_blank" rel="noopener noreferrer">t.me/RealMahdi_a</a></div>' : '';
     $('#body').innerHTML = tamper + (S.banner ? `<div class="banner">${U.esc(S.banner)}</div>` : '') + body;
     $('#body').scrollTop = keep;
-    const th = $('[data-set="theme"]'); if (th) th.checked = st.theme === 'light';
   }
 
   function applyPos() {
@@ -1312,12 +1623,14 @@ svg text{font-family:inherit}
     rs.addEventListener('pointerup', () => { if (rz) { rz = null; Store.save(); } });
     rs.addEventListener('dblclick', () => { Store.get().settings.size = null; Store.save(); render(); });
     $('#body').addEventListener('scroll', () => { const t = $('#body').scrollTop, pn = $('#panel'); if (t > 60) pn.classList.add('compact'); else if (t < 8) pn.classList.remove('compact'); });
-    $('#min').onclick = () => setOpen(false); $('#close').onclick = () => { host.style.display = 'none'; };
+    $('#min').onclick = () => setOpen(false); $('#close').onclick = () => { Store.get().settings.open = false; Store.save(); host.style.display = 'none'; };
     root.addEventListener('click', async e => {
-      const t = e.target.closest('[data-tab],[data-act],[data-range],[data-rm]'); if (!t) return; const db = Store.get();
-      if (t.dataset.tab) { S.tab = t.dataset.tab; db.settings.tab = S.tab; Store.save(); if (S.tab === 'history' && !S.chart && !S.chartLoading) App.loadHistory(); return render(); }
+      const t = e.target.closest('[data-tab],[data-view],[data-act],[data-range],[data-rm],[data-cart-rm]'); if (!t) return; const db = Store.get();
+      if (t.dataset.tab) { S.tab = t.dataset.tab; db.settings.tab = S.tab; Store.save(); if (S.tab === 'history' && S.historyView==='history' && !S.chart && !S.chartLoading) App.loadHistory(); return render(); }
+      if (t.dataset.view) { const v=t.dataset.view; if(['market','history'].includes(v)){S.historyView=v;db.settings.historyView=v;if(v==='history'&&!S.chart&&!S.chartLoading)App.loadHistory();} else if(['watch','notes'].includes(v)){S.followView=v;db.settings.followView=v;} else if(['basket','share','log'].includes(v)){S.toolsView=v;db.settings.toolsView=v;} Store.save(); return render(); }
       if (t.dataset.range) { S.range = +t.dataset.range; return render(); }
       if (t.dataset.rm) { const p = db.products[t.dataset.rm]; if (p) p.watch = false; Store.save(); return render(); }
+      if (t.dataset.cartRm) { LocalTools.removeCart(t.dataset.cartRm); return render(); }
       const a = t.dataset.act;
       if (a === 'compare') App.runCompare();
       else if (a === 'toggleTable') { S.table = !S.table; db.settings.table = S.table; Store.save(); render(); }
@@ -1331,6 +1644,14 @@ svg text{font-family:inherit}
       else if (a === 'expCsv') Exporter.download(`ghafel-${S.key.replace(/[^\w.-]+/g, '_')}.csv`, Exporter.csvFor(S.key, Analysis.valid(App.historyPoints())));
       else if (a === 'expJson') Exporter.download('ghafel-pro13-export.json', Exporter.jsonAll({ chart: S.chart }), 'application/json');
       else if (a === 'impCsv') $('#file').click();
+      else if (a === 'saveNote') { LocalTools.saveNote(S.key, $('#noteText')?.value || ''); S.banner='یادداشت این محصول ذخیره شد.'; render(); }
+      else if (a === 'deleteNote') { LocalTools.saveNote(S.key, ''); S.banner='یادداشت این محصول پاک شد.'; render(); }
+      else if (a === 'exportNotes') Exporter.download('takhfifsanj-notes.json', LocalTools.exportNotes(), 'application/json');
+      else if (a === 'importNotes') $('#noteFile').click();
+      else if (a === 'addCart') { const ok=LocalTools.addToCart(S.product,S.offers,1); S.banner=ok?'کالا با پیشنهادهای دریافت‌شده به سبد اضافه شد.':'برای افزودن، ابتدا مقایسهٔ دارای پیشنهاد را اجرا کنید.'; render(); }
+      else if (a === 'copyReport') { try { await copyText($('#reportText').value); S.banner='گزارش ویرایش‌شده کپی شد.'; } catch (er) { $('#reportText').focus(); $('#reportText').select(); S.banner=er.message; } render(); }
+      else if (a === 'downloadReport') Exporter.download('takhfifsanj-report.txt', $('#reportText').value, 'text/plain');
+      else if (a === 'sharePng' || a === 'copyShare' || a === 'shareSystem') { try { const card=await LocalTools.shareCard(S.product,S.offers); if(a==='sharePng') { Exporter.download('takhfifsanj-share.png',card.blob,'image/png'); S.banner='کارت PNG دانلود شد.'; render(); } else if(a==='copyShare') { await copyText(card.text); S.banner='متن و لینک نتیجه کپی شد.'; render(); } else if(navigator.share && typeof File==='function') { try { await navigator.share({title:'تخفیف‌سنج',text:card.text,files:[new File([card.blob],'takhfifsanj.png',{type:'image/png'})]}); S.banner='کارت برای اشتراک‌گذاری آماده شد.'; } catch { await copyText(card.text); S.banner='اشتراک‌گذاری تصویر در دسترس نبود؛ متن و لینک کپی شد.'; } render(); } else { await copyText(card.text); S.banner='اشتراک‌گذاری سیستمی پشتیبانی نمی‌شود؛ متن و لینک کپی شد.'; render(); } } catch(er) { S.banner='ساخت/اشتراک کارت ناموفق: '+er.message; render(); } }
       else if (a === 'clearProd') { if (confirm('تاریخچهٔ محلی این محصول پاک شود؟')) { Store.touchProduct(S.key).local = []; Store.save(); render(); } }
       else if (a === 'clearAll') { if (confirm('همهٔ داده‌ها و تنظیمات افزونه پاک شود؟')) { Store.reset(); render(); } }
     });
@@ -1339,7 +1660,8 @@ svg text{font-family:inherit}
     root.addEventListener('change', e => {
       const t = e.target, st = Store.get().settings;
       if (t.dataset.sel === 'cand') { App.pickCandidate(t.value); return; }
-      else if (t.dataset.sel === 'sort') S.sort = t.value; else if (t.dataset.sel === 'variant') S.variantIdx = +t.value;
+      else if (t.dataset.sel === 'theme') { st.theme=t.value; Store.save(); }
+      else if (t.dataset.sel === 'sort') S.sort = t.value; else if (t.dataset.sel === 'variant') { S.variantIdx = +t.value; S.variantManual = true; }
       else if (t.dataset.ck === 'trusted') S.trustedOnly = t.checked;
       else if (t.dataset.ck === 'watch') { Store.touchProduct(S.key).watch = t.checked; Store.save(); }
       else if (t.dataset.set === 'theme') { st.theme = t.checked ? 'light' : 'dark'; Store.save(); }
@@ -1347,27 +1669,127 @@ svg text{font-family:inherit}
       else if (t.dataset.set === 'productPageOnly') { st.productPageOnly = t.checked; Store.save(); }
       else if (t.dataset.set === 'alertsEnabled') { st.alerts.enabled = t.checked; Store.save(); }
       else if (t.dataset.src) { st.sources[t.dataset.src] = t.checked; Store.save(); }
+      else if (t.id === 'okalaLat') { st.okalaLat = String(t.value || '').trim(); Store.save(); }
+      else if (t.id === 'okalaLon') { st.okalaLon = String(t.value || '').trim(); Store.save(); }
       else if (t.id === 'ival') { st.alerts.intervalMin = Math.max(15, Number(U.digits(t.value)) || 60); Store.save(); }
+      else if (t.dataset.cartQty) { LocalTools.setQty(t.dataset.cartQty,t.value); }
+      else if (t.dataset.ship) { const c=Store.get().cart ||= {items:[],shipping:{}}; c.shipping[t.dataset.ship] ||= {cost:'',freeAbove:''}; c.shipping[t.dataset.ship][t.dataset.shipField]=t.value; Store.save(); }
+      else if (t.id === 'reportType') { S.reportType=t.value; const box=$('#reportText'); if(box) box.value=LocalTools.reportText({product:S.product,offers:S.offers,sources:S.sources,errorType:S.reportType}); }
       else if (t.id === 'file' && t.files[0]) { t.files[0].text().then(tx => { try { const n = Exporter.importLocal(S.key, Exporter.parseCsv(tx)); S.banner = `${U.toFa(n)} نقطه وارد شد (به‌عنوان دادهٔ محلی)`; } catch (er) { S.banner = 'ورود CSV ناموفق: ' + er.message; } render(); }); return; }
+      else if (t.id === 'noteFile' && t.files[0]) { t.files[0].text().then(tx=>{try{const n=LocalTools.importNotes(tx);S.banner=`${U.toFa(n)} یادداشت بازیابی شد.`;}catch(er){S.banner='بازیابی یادداشت ناموفق: '+er.message;}render();}); return; }
       render();
     });
   }
 
   function mount() {
     if (document.getElementById(HOST_ID)) return;           // the single-panel guarantee
-    S = App.state; S.tab = Store.get().settings.tab || 'compare'; S.table = !!Store.get().settings.table; host = document.createElement('div'); host.id = HOST_ID; document.documentElement.appendChild(host);
+    S = App.state; const savedTab=Store.get().settings.tab||'compare'; S.tab=({inspect:'history',notes:'watch',share:'tools',basket:'tools',log:'tools'})[savedTab]||savedTab; S.historyView=savedTab==='inspect'?'market':(Store.get().settings.historyView||'market'); S.followView=savedTab==='notes'?'notes':(Store.get().settings.followView||'watch'); S.toolsView=({share:'share',basket:'basket',log:'log'})[savedTab]||Store.get().settings.toolsView||'basket'; S.table = !!Store.get().settings.table; host = document.createElement('div'); host.id = HOST_ID; document.documentElement.appendChild(host);
     root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${CSS}</style><div class="wrap dark"><button id="pill" title="تخفیف‌سنج — بکشید تا جابه‌جا شود (Alt+Shift+G)">⚡ تخفیف‌سنج</button>
-      <section id="panel"><header><div class="brand"><span class="bf-badge">Black Friday</span>تخفیف‌سنج</div><button class="x x3" id="wide" title="عریض/باریک">⇔</button><button class="x x2" id="min" title="جمع‌کردن">–</button><button class="x" id="close" title="بستن">×</button></header>
+    root.innerHTML = `<style>${CSS}</style><div class="wrap system"><button id="pill" title="تخفیف‌سنج — بکشید تا جابه‌جا شود (Alt+Shift+G)">⚡ تخفیف‌سنج</button>
+      <section id="panel"><header><div class="brand">تخفیف‌سنج</div><button class="x x3" id="wide" title="عریض/باریک">⇔</button><button class="x x2" id="min" title="جمع‌کردن">–</button><button class="x" id="close" title="بستن">×</button></header>
       <div class="hero"><div class="name" id="name"></div><div class="price" id="price"></div><div class="meta" id="meta"></div></div>
-      <nav class="tabs" id="tabs"></nav><div class="body" id="body"></div><div id="rs" title="تغییر اندازه (دابل‌کلیک: بازنشانی)"></div><div class="foot"><div class="credit primary-links"><a class="cr site" href="https://aqilistudio.ir/" target="_blank" rel="noopener noreferrer" title="دریافت آخرین نسخه و آموزش">سایت · نسخه و آموزش ↗</a><a class="cr telegram" href="https://t.me/RealMahdi_a" target="_blank" rel="noopener noreferrer" title="تلگرام توسعه‌دهنده">تلگرام · @RealMahdi_a ↗</a></div><div class="credit secondary-link"><a class="cr orig" href="https://t.me/GHAFEL_com" target="_blank" rel="noopener noreferrer" title="موتور پایه">موتور پایه · @GHAFEL_com ↗</a></div><div style="margin-top:5px">هیچ داده‌ای بدون منبع و زمان نمایش داده نمی‌شود</div></div></section></div>`;
+      <nav class="tabs" id="tabs"></nav><div class="body" id="body"></div><div id="rs" title="تغییر اندازه (دابل‌کلیک: بازنشانی)"></div><div class="foot"><div class="credit primary-links"><a class="cr site" href="https://aqilistudio.ir/" target="_blank" rel="noopener noreferrer" title="دریافت آخرین نسخه و آموزش">سایت · نسخه و آموزش ↗</a><a class="cr donate" href="https://daramet.com/realmahdi" target="_blank" rel="noopener noreferrer" title="حمایت از توسعهٔ تخفیف‌سنج">حمایت از تخفیف‌سنج ↗</a></div><div class="foot-credits"><a class="credit-card creator" href="https://t.me/RealMahdi_a" target="_blank" rel="noopener noreferrer" title="سازنده و توسعه‌دهندهٔ نسخهٔ فعلی"><span>سازنده و توسعه‌دهنده</span><strong>@RealMahdi_a ↗</strong></a><a class="credit-card idea" href="https://t.me/GHAFEL_com" target="_blank" rel="noopener noreferrer" title="ایده و موتور اولیه"><span>ایده و موتور اولیه</span><strong>@GHAFEL_com ↗</strong></a></div><div class="trustline"><span class="trust-dot"></span>مورد اعتماد بیش از ۶٬۴۰۰ نفر تا امروز</div><div class="foot-note">زمان دریافت از زمان ثبت قیمت جداست</div></div></section></div>`;
     bind(); App.on(render); render(); requestAnimationFrame(applyPos);
     addEventListener('resize', applyPos);
     if (Store.get().settings.open) setOpen(true);
   }
-  const toggle = () => { if (!host) return false; setOpen(!$('#panel').classList.contains('open')); return true; };
+  const toggle = () => {
+    if (!host) return false;
+    if (host.style.display === 'none') { host.style.display = ''; setOpen(true); return true; }
+    setOpen(!$('#panel').classList.contains('open')); return true;
+  };
   const unmount = () => { const h = document.getElementById(HOST_ID); if (h) h.remove(); host = root = null; };
   return { mount, unmount, render, setOpen, toggle, HOST_ID };
+})();
+
+
+// ---- 14-local-tools.js ----
+/* ===== Local tools: personal notes, transparent reports, share cards and basket math ===== */
+const LocalTools = (() => {
+  const db = () => Store.get();
+  const exactOffer=o=>o&&o.matchLevel==='high'&&!(o.flags||[]).some(f=>['partial-model','no-model-code','low-coverage','suspicious','model-mismatch','spec-mismatch','ambiguous-spec','variant-unconfirmed','condition-mismatch'].includes(f));
+  function note(key) { return String(db().products[key]?.note || ''); }
+  function saveNote(key, value) { const p = Store.touchProduct(key); p.note = String(value || '').slice(0, 10000); Store.save(); return p.note; }
+  function exportNotes() {
+    const notes = Object.values(db().products).filter(p => p.note).map(p => ({ key:p.key, title:p.title, url:p.url, note:p.note }));
+    return JSON.stringify({ app:'تخفیف‌سنج', type:'notes', exportedAt:new Date().toISOString(), notes }, null, 2);
+  }
+  function importNotes(text) {
+    const x = JSON.parse(text); if (!x || !Array.isArray(x.notes)) throw new Error('ساختار فایل یادداشت معتبر نیست');
+    let count=0;
+    for (const n of x.notes) if (n && typeof n.key==='string' && typeof n.note==='string') { const p=Store.touchProduct(n.key,{title:String(n.title||''),url:String(n.url||'')}); p.note=n.note.slice(0,10000); count++; }
+    Store.save(); return count;
+  }
+  function mergeOffers(offers) {
+    const out=new Map();
+    for (const raw of offers||[]) {
+      // These offers have already been matched against the same page product.
+      // IDs/titles differ between Torob, Basalam and Emalls, so including them
+      // here prevents the very cross-source duplicate we want to collapse.
+      // Strip generic shop/category prefixes to reconcile common display-name variants.
+      const seller=String(raw.seller||raw.sellerKey||'').trim().toLowerCase()
+        .replace(/^merchant:/,'').replace(/^(?:فروشگاه|فروشنده|غرفه|shop|store)\s*/,'')
+        .replace(/^اسباب\s*بازی\s*/,'').replace(/[\s\u200c\-_.،,]+/g,'');
+      const key=[seller,Number(raw.price)||0].join('|');
+      const old=out.get(key);
+      const provenance=o=>({sourceId:o.sourceId,productId:o.productId||'',seller:o.seller||'',sellerUrl:o.sellerUrl||'',price:o.price,ts:o.ts,retrievedAt:o.retrievedAt||null,priceRecordedAt:o.priceRecordedAt||null,priceTimeLabel:o.priceTimeLabel||'',dataSource:o.dataSource||o.sourceId,matchTitle:o.matchTitle||'',matchLevel:o.matchLevel||'',matchConfidence:o.matchConfidence??null});
+      if (!old) out.set(key,{...raw,sources:[raw.sourceId],sourceRecords:[provenance(raw)]});
+      else {
+        old.sources=[...new Set([...(old.sources||[old.sourceId]),raw.sourceId])];
+        old.sourceRecords=[...(old.sourceRecords||[provenance(old)]),provenance(raw)];
+        if ((raw.matchConfidence||0)>(old.matchConfidence||0)) { const sources=old.sources,sourceRecords=old.sourceRecords; Object.assign(old,raw,{sources,sourceRecords}); }
+      }
+    }
+    return [...out.values()];
+  }
+  function addToCart(product, offers, qty=1) {
+      if (!product?.key || !(offers||[]).some(o=>o.price>0 && exactOffer(o))) return false;
+    const d=db(); d.cart ||= {items:[],shipping:{}}; const cart=d.cart;
+    const item=cart.items.find(x=>x.key===product.key);
+    if (item) { item.qty=Math.max(1,Math.min(99,Number(item.qty||1)+Number(qty||1))); item.offers=mergeOffers(offers); item.title=product.title; item.url=product.url; }
+    else cart.items.push({key:product.key,title:product.title,url:product.url,qty:Math.max(1,Math.min(99,Number(qty)||1)),offers:mergeOffers(offers).filter(o=>exactOffer(o))});
+    Store.save(); return true;
+  }
+  function removeCart(key) { const c=db().cart ||= {items:[],shipping:{}}; c.items=c.items.filter(x=>x.key!==key); Store.save(); }
+  function setQty(key, qty) { const x=(db().cart?.items||[]).find(i=>i.key===key); if(x) x.qty=Math.max(1,Math.min(99,Number(qty)||1)); Store.save(); }
+  function sellerKey(o) { return String(o.sellerKey||o.seller||'').trim().toLowerCase(); }
+  const sourceLabel=id=>({torob:'ترب',digikala:'دیجی‌کالا',basalam:'باسلام',emalls:'ایمالز'}[id]||id||'—');
+  function basketSummary(cart=db().cart) {
+    const items=cart?.items||[], sellers=new Map();
+    for (const item of items) for (const o of item.offers||[]) if(o.price>0 && exactOffer(o)) { const k=sellerKey(o); if(!k) continue; if(!sellers.has(k)) sellers.set(k,{key:k,name:o.seller,items:new Map(),sources:new Set()}); const s=sellers.get(k); const cur=s.items.get(item.key); if(!cur||o.price<cur.price) s.items.set(item.key,o); for(const v of o.sources||[o.sourceId]) s.sources.add(v); }
+    const results=[...sellers.values()].map(s=>{
+      const complete=items.every(i=>s.items.has(i.key));
+      const goods=items.reduce((sum,i)=>sum+(s.items.get(i.key)?.price||0)*i.qty,0);
+      const ship=cart.shipping?.[s.key]||{}; const threshold=Number(ship.freeAbove); const shippingKnown=ship.cost!==''&&ship.cost!=null&&Number.isFinite(Number(ship.cost));
+      const shipping=threshold>0&&goods>=threshold?0:(shippingKnown?Number(ship.cost):null);
+      return {seller:s.name,key:s.key,complete,goods,shipping,total:shipping==null?null:goods+shipping,sources:[...s.sources].map(sourceLabel),coverage:s.items.size,lines:items.map(i=>({title:i.title,offer:s.items.get(i.key),qty:i.qty}))};
+    });
+    const full=results.filter(x=>x.complete).sort((a,b)=>(a.total??Infinity)-(b.total??Infinity));
+    const splitGoods=items.reduce((sum,i)=>{const best=(i.offers||[]).filter(o=>o.price>0&&exactOffer(o)).sort((a,b)=>a.price-b.price)[0]; return sum+(best?best.price*i.qty:0);},0);
+    return {results,completeStores:full,splitGoods,allItemsHaveOffer:items.every(i=>(i.offers||[]).some(o=>o.price>0&&exactOffer(o))),itemCount:items.length};
+  }
+  function reportText({product,offers,sources,errorType='قیمت اشتباه',details=''}) {
+    const safeUrl=location.origin+location.pathname;
+    const rows=(offers||[]).filter(exactOffer).slice(0,15).map(o=>`- ${o.seller}: ${o.price} تومان | ${(o.sources||[o.sourceId]).map(sourceLabel).join('، ')} | دریافت ${new Date(o.retrievedAt||o.ts).toISOString()} | ${o.sellerUrl||''}`);
+    return [`گزارش اشکال تخفیف‌سنج — ${errorType}`,`زمان گزارش: ${new Date().toISOString()}`,`محصول: ${product?.title||'نامشخص'}`,`صفحه: ${safeUrl}`,`جزئیات: ${details||'—'}`,'پیشنهادهای دریافت‌شده:',...(rows.length?rows:['- هیچ موردی در این نشست ثبت نشده']),`وضعیت منابع: ${Object.entries(sources||{}).map(([k,v])=>`${k}=${v.status||'نامشخص'}`).join('، ')||'—'}`].join('\n');
+  }
+  async function shareCard(product, offers) {
+    const exact=(offers||[]).filter(o=>o.price>0 && exactOffer(o)).sort((a,b)=>a.price-b.price)[0];
+    if(!product?.title || !exact) throw new Error('برای ساخت کارت، نتیجهٔ دارای تطبیق قابل‌اتکا لازم است.');
+    const c=document.createElement('canvas'); c.width=1080;c.height=720;const x=c.getContext('2d');
+    x.fillStyle='#f7f5ef';x.fillRect(0,0,c.width,c.height);x.fillStyle='#183b32';x.fillRect(0,0,c.width,160);
+    x.direction='rtl';x.textAlign='right';x.fillStyle='#fff';x.font='bold 54px Tahoma,Arial';x.fillText('تخفیف‌سنج',1010,95);
+    x.fillStyle='#252923';x.font='bold 38px Tahoma,Arial';x.fillText(String(product.title).slice(0,42),1010,245);
+    x.fillStyle='#54715e';x.font='26px Tahoma,Arial';x.fillText('کمترین قیمت بین نتایج بررسی‌شده',1010,310);
+    x.fillStyle='#183b32';x.font='bold 64px Tahoma,Arial';x.fillText(`${U.fmt(exact.price)} تومان`,1010,425);
+    x.fillStyle='#414740';x.font='28px Tahoma,Arial';x.fillText(`فروشگاه: ${String(exact.seller).slice(0,42)}`,1010,500);
+    x.font='24px Tahoma,Arial';x.fillText(`منبع: ${(exact.sources||[exact.sourceId]).map(sourceLabel).join('، ')}`,1010,550);
+    x.fillText(`زمان بررسی: ${new Date(exact.retrievedAt||exact.ts).toLocaleString('fa-IR')}`,1010,600);
+    x.fillStyle='#6b716b';x.font='20px Tahoma,Arial';x.fillText('قیمت و موجودی نهایی را در فروشگاه بررسی کنید',1010,665);
+    const blob=await new Promise((resolve,reject)=>{if(typeof c.toBlob!=='function')return reject(new Error('مرورگر ساخت PNG از canvas را پشتیبانی نمی‌کند'));c.toBlob(b=>b?resolve(b):reject(new Error('ساخت فایل PNG ناموفق بود')),'image/png');});
+    return {blob,offer:exact,text:`${product.title}\nکمترین قیمت بین نتایج بررسی‌شده: ${U.fmt(exact.price)} تومان\nفروشگاه: ${exact.seller}\nمنبع: ${(exact.sources||[exact.sourceId]).map(sourceLabel).join('، ')}\nزمان بررسی: ${new Date(exact.retrievedAt||exact.ts).toLocaleString('fa-IR')}\n${exact.sellerUrl||product.url||''}`};
+  }
+  return {note,saveNote,exportNotes,importNotes,mergeOffers,addToCart,removeCart,setQty,basketSummary,reportText,shareCard};
 })();
 
 
@@ -1391,7 +1813,7 @@ const Main = (() => {
     };
     const run = () => { try { check(); } catch (e) { Log.error('main', e.message); } };
     setTimeout(run, 600); setInterval(run, 1500);
-    Log.info('main', 'تخفیف‌سنج 15.2.0 آماده شد');
+    Log.info('main', 'تخفیف‌سنج 15.4.5 آماده شد');
   }
   return { init };
 })();

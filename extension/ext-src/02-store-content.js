@@ -1,13 +1,13 @@
 /* ===== Store (content-script build): same public API as the userscript version, backed by chrome.storage.local ===== */
 const Store = (() => {
   const KEY = 'ghafel:db';
-  const DEFAULT = () => ({ v: 1, settings: { theme: 'dark', productPageOnly: true, sources: { torob: true, emalls: false, basalam: false }, alerts: { enabled: true, intervalMin: 60 }, pos: null, open: false, tab: 'compare', table: false, wide: false, size: null, snap: true }, products: {} });
+  const DEFAULT = () => ({ v: 2, settings: { theme: 'system', productPageOnly: true, sources: { torob: true, basalam: true, emalls: true }, alerts: { enabled: true, intervalMin: 60 }, pos: null, open: false, tab: 'compare', table: false, wide: false, size: null, snap: true }, products: {}, cart: { items: [], shipping: {} } });
   function merge(base, src) { for (const k of Object.keys(src || {})) { if (src[k] && typeof src[k] === 'object' && !Array.isArray(src[k]) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) merge(base[k], src[k]); else base[k] = src[k]; } return base; }
   let db = DEFAULT();
-  let ready = Ext.storage.get(KEY).then(r => { try { db = r && r[KEY] ? merge(DEFAULT(), r[KEY]) : DEFAULT(); } catch (e) { Log.error('store', 'corrupt db: ' + e.message); db = DEFAULT(); } }).catch(e => { Log.error('store', 'load failed: ' + e.message); });
+  let ready = Ext.storage.get(KEY).then(r => { try { const stored=r&&r[KEY]; db=stored?merge(DEFAULT(),stored):DEFAULT(); if(stored&&Number(stored.v||1)<2){db.settings.sources.basalam=true;db.settings.sources.emalls=true;db.v=2;Ext.storage.set({[KEY]:db}).catch(e=>Log.error('store','migration save failed: '+e.message));} } catch (e) { Log.error('store', 'corrupt db: ' + e.message); db = DEFAULT(); } }).catch(e => { Log.error('store', 'load failed: ' + e.message); });
   const get = () => db;
   function save() { Ext.storage.set({ [KEY]: db }).catch(e => Log.error('store', 'save failed: ' + e.message)); }
-  function touchProduct(key, init) { const p = db.products[key] ||= { key, host: '', pid: '', title: '', url: '', variantTitle: '', local: [], watch: false, target: null, lastPrice: null, lastTs: 0, notifiedAt: 0, lastSource: '' }; if (init) Object.assign(p, init); return p; }
+  function touchProduct(key, init) { const p = db.products[key] ||= { key, host: '', pid: '', title: '', url: '', variantTitle: '', local: [], note: '', watch: false, target: null, lastPrice: null, lastTs: 0, notifiedAt: 0, lastSource: '' }; if (init) Object.assign(p, init); return p; }
   const MAX_LOCAL = 1500, MIN_GAP = 6 * 3600e3;
   function recordLocal(p, price, source, ts = Date.now(), variantId = '') {
     if (!(price > 0)) return false; const last = p.local[p.local.length - 1];

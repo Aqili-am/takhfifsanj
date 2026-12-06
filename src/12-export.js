@@ -12,7 +12,7 @@ const Exporter = (() => {
     for (const x of (p?.local || [])) rows.push([key, p?.title || '', new Date(x.t).toISOString(), x.p, 'local', x.src || 'local']);
     return rows.map(r => r.map(q).join(',')).join('\n');
   }
-  const jsonAll = extra => JSON.stringify({ app: 'تخفیف‌سنج 15.2.0', exportedAt: new Date().toISOString(), db: Store.get(), ...extra }, null, 2);
+  const jsonAll = extra => JSON.stringify({ app: 'تخفیف‌سنج 15.4.5', exportedAt: new Date().toISOString(), db: Store.get(), ...extra }, null, 2);
   function parseCsv(text) {
     const out = []; const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean); if (!lines.length) return out;
     const head = lines[0].toLowerCase().split(',').map(s => s.trim().replace(/"/g, ''));
@@ -30,9 +30,13 @@ const Exporter = (() => {
     for (const r of rows) if (!have.has(r.t + ':' + r.p)) { p.local.push(r); n++; }
     p.local.sort((a, b) => a.t - b.t); Store.save(); return n;
   }
+  function downloadBlob(data, mime) {
+    if (typeof Blob === 'function' && data instanceof Blob) return data;
+    return new Blob(['\uFEFF' + String(data ?? '')], { type: (mime || 'text/csv') + ';charset=utf-8' });
+  }
   function download(name, text, mime) {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + text], { type: (mime || 'text/csv') + ';charset=utf-8' }));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(downloadBlob(text, mime));
     a.download = name; document.documentElement.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
-  return { csvFor, jsonAll, parseCsv, importLocal, download };
+  return { csvFor, jsonAll, parseCsv, importLocal, downloadBlob, download };
 })();

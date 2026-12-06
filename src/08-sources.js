@@ -2,8 +2,8 @@
 const Sources = (() => {
   const TOROB_REF = 'https://torob.com/';
   const DK_REF = 'https://www.digikala.com/';
-  // Origin is a forbidden header for GM requests; cookies are sent (anonymous:false) so Digikala's CDN accepts the call; page fetch is the fallback.
-  const DK_OPTS = { referer: DK_REF, headers: { 'x-web-client': 'desktop', 'x-web-client-id': 'web' }, anonymous: false, pageFetchFallback: true };
+  // Public product/history requests do not need a logged-in user's cookies or account state.
+  const DK_OPTS = { referer: DK_REF, headers: { 'x-web-client': 'desktop', 'x-web-client-id': 'web' }, anonymous: true, pageFetchFallback: true };
 
   // ---------- Torob: seller prices (engine 8.7 flow, unchanged endpoints) ----------
   const torob = {
@@ -15,15 +15,17 @@ const Sources = (() => {
     queries(prod, override) {
       if (override) return [override.trim()];
       const t = torob.titles(prod), codes = [...new Set(t.flatMap(Match.modelCodes))];
+      const modelCodes = codes.filter(c => !/^\d+(?:gb|tb|mah|ml|mm|cm|kg|gr|w|v)$/i.test(c));
       const en = (prod.altTitles || []).find(x => /^[\x00-\x7F\s]+$/.test(x));
       const core = Extract.coreTitle(prod.title) || prod.title || '';
-      const codeQuery = codes.slice().sort((a, b) => b.length - a.length)[0] || '';
+      const codeQuery = modelCodes.slice().sort((a, b) => b.length - a.length)[0] || codes.slice().sort((a,b)=>b.length-a.length)[0] || '';
       const prefix = U.tokens(core).filter(x => !codes.includes(x)).slice(0, 4).join(' ');
-      const focused = [prefix, codes.join(' ')].filter(Boolean).join(' ');
+      const focused = [prod.brand, prefix, modelCodes.join(' ')].filter(Boolean).join(' ');
+      const brandTitle = [prod.brand, Extract.coreTitle(prod.title)].filter(Boolean).join(' ');
       const shortEnglish = en ? Extract.coreTitle(en) : '';
       const candidates = codes.length
         ? [codeQuery, focused, core, shortEnglish]
-        : [core, U.tokens(core).slice(0, 5).join(' '), shortEnglish];
+        : [brandTitle, core, shortEnglish, U.tokens(core).slice(0, 5).join(' ')];
       return [...new Set(candidates.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 4);
     },
     async search(q) {
@@ -36,9 +38,8 @@ const Sources = (() => {
       const ct = r.name1 + ' ' + (r.name2 || ''); let best = null;
       // Check hard contradictions before baseline token coverage: a long page title
       // can have low overall overlap even when its model/specs prove a candidate wrong.
-      const compactCandidate = U.normalize(ct).replace(/\s+/g, '');
       const codes = Match.modelCodes(prod.title || '');
-      const missing = codes.filter(code => !compactCandidate.includes(code));
+      const missing = codes.filter(code => !Match.hasModelCode(ct, code));
       if (missing.length) return { ok: false, score: 0, level: 'low', reasons: ['کد مدل مبدا (' + missing.join('، ') + ') در نتیجه نیست'], flags: ['model-mismatch'] };
       const fromSpecs = Match.specs(prod.title || ''), candSpecs = Match.specs(ct);
       for (const unit of Object.keys(fromSpecs)) {
@@ -57,9 +58,11 @@ const Sources = (() => {
       const raw = list.map(s => {
         const shop = String(s.shop_name || s.domain || s.shop_text || '').replace(/^www\./, '');
         const key = Extract.matchKnownSite(s.domain || shop) || Extract.matchKnownSite(shop);
+        const recorded=Date.parse(s.price_updated_at||'');
+        const availability = s.availability !== false && s.is_available !== false;
         return Model.offer({ sourceId: 'torob', productId: prod.id, seller: key ? (Extract.KNOWN[key][0] || key) : shop, sellerKey: key || '', sellerUrl: String(s.page_url || ''), price: Number(s.price ?? s.price_value),
-          ts, dataSource: 'torob:base-product/sellers', matchConfidence: ev.score, matchLevel: ev.level, matchTitle: baseTitle, flags: ev.flags });
-      }).filter(o => o.seller && o.price > 0);
+          ts, priceRecordedAt:Number.isFinite(recorded)?recorded:null, availability, hasInstallments:!!(s.installment && (s.installment.providers||[]).length), dataSource: 'torob:base-product/sellers', matchConfidence: ev.score, matchLevel: ev.level, matchTitle: baseTitle, flags: ev.flags });
+      }).filter(o => o.seller && o.availability !== false && o.price > 0);
       const byS = new Map(), dup = {};
       for (const o of raw) { const k = o.sellerKey || o.seller; dup[k] = (dup[k] || 0) + 1; const cur = byS.get(k); if (!cur || o.price < cur.price) byS.set(k, o); }
       const offers = [...byS.values()].map(o => { const k = o.sellerKey || o.seller; if (dup[k] > 1) o.flags = [...o.flags, 'dedup:' + dup[k]]; return o; });
@@ -88,10 +91,106 @@ const Sources = (() => {
     }
   };
 
-  // Placeholders: modules are specified but intentionally NOT active: no endpoint has been verified, and guessing prices is forbidden.
-  const unverified = (id, label, hosts) => ({ id, label, kind: 'offers', implemented: false, hosts, note: 'پیاده‌سازی نشده: اندپوینت رسمی/قابل‌اتکا هنوز تأیید نشده؛ هیچ قیمت حدسی نمایش داده نمی‌شود', async fetch() { return { status: 'unavailable', offers: [], note: this.note }; } });
-  const emalls = unverified('emalls', 'ایمالز', ['emalls.ir']);
-  const basalam = unverified('basalam', 'باسلام', ['basalam.com']);
+  // Basalam public catalog search. This implementation is JavaScript written for the
+  // extension; only the endpoint contract observed in the site's public web app is used.
+  const basalam = {
+    id:'basalam', label:'باسلام', kind:'offers', implemented:true, hosts:['services.basalam.com'],
+    note:'جست‌وجوی فقط‌خواندنی از endpoint عمومی سایت؛ بدون کلید/حساب، با امکان تغییر ساختار از طرف باسلام',
+    cache:new Map(),
+    async search(query) {
+      const key=String(query||'').trim(), old=basalam.cache.get(key);
+      if(old&&old.until>Date.now())return old.value;
+      const params=new URLSearchParams({q:key,sort:'rank',from:'0',size:'24'});
+      const value=await Net.json('https://services.basalam.com/web/v1/search/product/search?'+params,{referer:'https://basalam.com/',timeout:18000});
+      basalam.cache.set(key,{value,until:Date.now()+60000}); return value;
+    },
+    async fetch(prod,{query}={}) {
+      const tried=[],nearMiss=[],found=new Map();let rejected=0,anyResponse=false;
+      for(const q of torob.queries(prod,query).slice(0,4)) {
+        tried.push(q); const body=await basalam.search(q);anyResponse=true;
+        for(const p of Array.isArray(body?.products)?body.products:[]) {
+          if(!p||!p.name||!(Number(p.price)>0)||p.IsAvailable===false||p.IsSaleable===false)continue;
+          const ev=Match.evaluate(prod.title||'',p.name);
+          if(!ev.ok){rejected++;if(nearMiss.length<3)nearMiss.push({title:p.name,reason:ev.reasons?.[0]||'تطبیق نشد'});continue;}
+          const k=String(p.id||p.name)+':'+Number(p.price),old=found.get(k);
+          if(!old||ev.score>old.ev.score)found.set(k,{p,ev});
+        }
+        if([...found.values()].some(x=>Match.exact(x.ev)))break;
+      }
+      const rows=[...found.values()].sort((a,b)=>(Match.exact(b.ev)?1:0)-(Match.exact(a.ev)?1:0)||b.ev.score-a.ev.score||Number(a.p.price)-Number(b.p.price)).slice(0,12),ts=Date.now();
+      const offers=rows.map(({p,ev})=>{
+        const v=p.vendor||{},seller=String(v.name||v.username||'غرفهٔ باسلام'),variantUnconfirmed=!!p.has_variation;
+        return Model.offer({sourceId:'basalam',productId:String(p.id||''),seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',
+          sellerUrl:p.id?'https://basalam.com/p/'+encodeURIComponent(p.id):'',price:Math.round(Number(p.price)/10),ts,priceRecordedAt:null,
+          availability:p.IsAvailable!==false&&p.IsSaleable!==false,hasInstallments:Array.isArray(p.salampay_installments)&&p.salampay_installments.length>0,
+          dataSource:'basalam:web-search/product/search',matchConfidence:ev.score,matchLevel:variantUnconfirmed&&ev.level==='high'?'medium':ev.level,
+          matchTitle:p.name,flags:[...(ev.flags||[]),...(variantUnconfirmed?['variant-unconfirmed']:[])]});
+      }).filter(o=>o.price>0&&o.availability!==false);
+      Log.info('basalam',`«${tried.join(' ← ')}» → ${offers.length} پیشنهاد`);
+      return {status:offers.length?'ok':(anyResponse?'no-match':'error'),offers,note:offers.length?'قیمت به تومان تبدیل شده؛ زمان دریافت از زمان ثبت قیمت جداست':'پیشنهاد مطابق پیدا نشد',nearMiss,rejected,tried,query:tried[0]||''};
+    }
+  };
+
+  // Emalls public read-only search and seller list. No login or private credential is sent.
+  const emalls = {
+    id:'emalls',label:'ایمالز',kind:'offers',implemented:true,hosts:['emalls.ir'],
+    note:'جست‌وجوی endpoint عمومی سایت و دریافت فروشنده‌ها؛ API رسمی مستند نیست و ممکن است تغییر کند',
+    cache:new Map(),
+    path(query){return '/'+encodeURIComponent('لیست-قیمت').replace(/%7E/gi,'~')+'~skey~'+encodeURIComponent(String(query||'').trim()).replace(/%7E/gi,'~');},
+    async search(query){
+      const current='https://emalls.ir'+emalls.path(query),cached=emalls.cache.get(current);
+      if(cached&&cached.until>Date.now())return cached.value;
+      const data=new URLSearchParams({entekhab:'listitemv2',currenturl:current,attfilters:'',minprice:'0',maxprice:'0',brandid:'0',findstr:'',pagenum:'1',exist:'1',shop:'0',sort:'vd'});
+      const value=await Net.json('https://emalls.ir/swservice/site_search',{method:'POST',data:data.toString(),accept:'application/json, text/javascript, */*; q=0.01',
+        contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},referer:current,timeout:18000});
+      const result={value,current};emalls.cache.set(current,{value:result,until:Date.now()+90000});return result;
+    },
+    parsePrice(v){const n=U.digits(String(v??'')).replace(/\D/g,'');return n?Number(n):0;},
+    reverseUrl(v){const s=String(v||'');if(!s||s==='#')return '';try{const u=new URL([...s].reverse().join(''));return /^https?:$/.test(u.protocol)?u.href:'';}catch{return ''; }},
+    async sellerOffers(id,title,ev){
+      const path='/'+encodeURIComponent('مشخصات').replace(/%7E/gi,'~')+'~id~'+encodeURIComponent(String(id)),referer='https://emalls.ir'+path;
+      const data=new URLSearchParams({id:String(id),startfrom:'0'});
+      const rows=await Net.json('https://emalls.ir/swservice/webshopproduct/WebShopProduct',{method:'POST',data:data.toString(),accept:'application/json, text/javascript, */*; q=0.01',
+        contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},referer,timeout:18000});
+      const received=Date.now();
+      return (Array.isArray(rows)?rows:[]).filter(r=>r&&r.ismojood===true&&!r.Islock&&!r.endlist&&Number(r.Price)>0)
+        .sort((a,b)=>Number(a.Price)-Number(b.Price)).slice(0,15).map(r=>{
+          const seller=String(r.Shoptitle||'فروشگاه ایمالز');
+          return Model.offer({sourceId:'emalls',productId:String(id),seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',
+            sellerUrl:emalls.reverseUrl(r.Buyurl)||referer,price:Number(r.Price),ts:received,priceRecordedAt:null,priceTimeLabel:String(r.lastupdate||''),
+            availability:true,hasInstallments:false,dataSource:'emalls:WebShopProduct',matchConfidence:ev.score,matchLevel:ev.level,matchTitle:title,flags:ev.flags||[]});
+        });
+    },
+    async fetch(prod,{query}={}){
+      const tried=[],nearMiss=[],matched=new Map();let rejected=0,anyResponse=false;
+      for(const q of torob.queries(prod,query).slice(0,4)){
+        tried.push(q);const result=await emalls.search(q);anyResponse=true;
+        const searchRows=result.value?.lstsearchresualt||result.value?.lstSearchResult||result.value?.results||result.value?.data?.lstsearchresualt||[];
+        for(const row of searchRows){
+          if(!row||row.used===true){rejected++;continue;}const title=String(row.title||'');if(!title)continue;
+          const ev=Match.evaluate(prod.title||'',title);
+          if(!ev.ok){rejected++;if(nearMiss.length<3)nearMiss.push({title,reason:ev.reasons?.[0]||'تطبیق نشد'});continue;}
+          const id=Number(row.id)||0,price=emalls.parsePrice(row.price);
+          if(id>0){const old=matched.get(id);if(!old||ev.score>old.ev.score)matched.set(id,{row,ev,title,id});}
+          else if(row.isTak&&price>0)matched.set('single:'+title,{row,ev,title,id:0,price});
+        }
+        if([...matched.values()].some(x=>Match.exact(x.ev)))break;
+      }
+      const candidates=[...matched.values()].sort((a,b)=>(Match.exact(b.ev)?1:0)-(Match.exact(a.ev)?1:0)||b.ev.score-a.ev.score||emalls.parsePrice(a.row.price)-emalls.parsePrice(b.row.price));
+      if(!candidates.length)return {status:anyResponse?'no-match':'error',offers:[],note:'کالای مطابق در نتایج ایمالز پیدا نشد',nearMiss,rejected,tried,query:tried[0]||''};
+      const offers=[]; let selectedTitle='';
+      // Some hits are stale and have no active seller rows; try several independently
+      // matched candidates so a single empty listing does not blank this source.
+      for(const chosen of candidates.slice(0,5)) {
+        if(!selectedTitle)selectedTitle=chosen.title;
+        let rows=[];
+        if(chosen.id>0)rows=await emalls.sellerOffers(chosen.id,chosen.title,chosen.ev);
+        else if(chosen.row.isTak&&chosen.price>0){const seller=String(chosen.row.buyTitle||'فروشگاه مستقل');rows=[Model.offer({sourceId:'emalls',seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',sellerUrl:emalls.reverseUrl(chosen.row.buyLink),price:chosen.price,ts:Date.now(),priceTimeLabel:String(chosen.row.lupdate||''),availability:true,dataSource:'emalls:single-shop-result',matchConfidence:chosen.ev.score,matchLevel:chosen.ev.level,matchTitle:chosen.title,flags:chosen.ev.flags||[]})];}
+        offers.push(...rows); if(offers.length>=15)break;
+      }
+      return {status:offers.length?'ok':'empty',offers,note:offers.length?`${selectedTitle} · ${offers.length} فروشندهٔ دارای قیمت`:'نتایج جست‌وجو پیدا شد اما برای پنج مورد برتر فروشندهٔ فعال برنگشت',nearMiss,rejected,tried,query:tried[0]||''};
+    }
+  };
 
   // ---------- Digikala official data ----------
   const dk = {
@@ -150,6 +249,6 @@ const Sources = (() => {
     }
   };
 
-  const registry = { torob, emalls, basalam };
-  return { registry, torob, emalls, basalam, dk };
+  const registry = { torob, basalam, emalls };
+  return { registry, torob, basalam, emalls, dk };
 })();

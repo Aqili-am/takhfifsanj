@@ -21,6 +21,14 @@ function makeEnv(html = '<html><body></body></html>', url = 'https://www.digikal
   return { dom, w, api, old: w.__old };
 }
 
+test('store migration: enables Basalam and Emalls flags persisted as off by pre-15.4.1 builds', () => {
+  const {api,w}=makeEnv();
+  w.GM_setValue(api.Store.KEY,JSON.stringify({v:1,settings:{sources:{torob:true,basalam:false,emalls:false}},products:{}}));
+  const db=api.Store.load();
+  assert.equal(db.v,2);assert.equal(db.settings.sources.basalam,true);assert.equal(db.settings.sources.emalls,true);
+  const saved=JSON.parse(w.GM_getValue(api.Store.KEY));assert.equal(saved.v,2);assert.equal(saved.settings.sources.emalls,true);
+});
+
 test('Jalali -> Gregorian matches jdatetime for 1395..1415 (every day)', () => {
   const { api } = makeEnv(); const fx = J('fx_jalali.json'); let n = 0;
   for (const [j, g] of Object.entries(fx)) { const t = api.U.jalaliToTime(j); assert.equal(api.U.isoDay(t), g, j); n++; }
@@ -56,6 +64,81 @@ test('match: spec mismatch (capacity) rejected, model w/o code flagged', () => {
   assert.equal(api.Match.evaluate('گوشی سامسونگ Galaxy A07 ظرفیت 64 گیگابایت', 'گوشی سامسونگ Galaxy A07 ظرفیت 128 گیگابایت').ok, false);
   assert.equal(api.Match.evaluate('گوشی سامسونگ Galaxy A07 ظرفیت 64 گیگابایت', 'گوشی موبایل سامسونگ Galaxy A07 ظرفیت 64 گیگابایت').ok, true);
   const nc = api.Match.evaluate('شیر کم چرب میهن یک لیتری', 'شیر کم چرب میهن یک لیتری'); assert.ok(nc.flags.includes('no-model-code')); assert.ok(nc.score <= 0.85);
+});
+
+test('match: Persian digits, Arabic letter variants, count and product condition contradictions', () => {
+  const { api } = makeEnv();
+  assert.equal(api.U.normalize('گوشی SAMSUNG A۰۷ ظرفیت ۶۴GB').includes('samsung'), true);
+  assert.equal(api.Match.evaluate('سامسونگ Galaxy A07 ظرفیت ۶۴ گیگابایت', 'سامسونگ Galaxy A07 ظرفیت 128GB').ok, false);
+  assert.equal(api.Match.evaluate('هدفون بسته ۲ عددی', 'هدفون بسته ۴ عددی').ok, false);
+  assert.equal(api.Match.evaluate('گوشی Samsung A07 کارکرده', 'گوشی Samsung A07 نو').ok, false);
+  assert.equal(api.Match.evaluate('Apple iPhone 15 Not Active 128 GB', 'Apple iPhone 15 Active 128 GB').ok, false);
+  assert.equal(api.Match.evaluate('Samsung A07 نو', 'Samsung A07 Stock').ok, false);
+});
+test('match: exact long compound drill model stays exact when only an unconflicting detail is omitted',()=>{
+  const {api}=makeEnv();
+  const src='دریل چکشی براشلس 10 میلی متری 20 ولت ویوارکس مدل VR2010V-IBL';
+  const offer='دریل شارژی براشلس چکشی 20 ولت ویوارکس مدل VR2010V-IBL';
+  const r=api.Match.evaluate(src,offer);
+  assert.deepEqual(Array.from(api.Match.modelCodes(src)),['vr2010vibl']);
+  assert.equal(r.ok,true);assert.equal(r.level,'high');assert.ok(!r.flags.includes('low-coverage'));assert.equal(api.Match.exact(r),true);
+  const wrongVariant=api.Match.evaluate(src,'دریل شارژی براشلس چکشی 20 ولت ویوارکس مدل VR2010V-IBX');
+  assert.equal(wrongVariant.ok,false);assert.ok(wrongVariant.flags.includes('model-mismatch'));
+  const wrongChuck=api.Match.evaluate(src,'دریل چکشی براشلس 12 میلی متری 20 ولت ویوارکس مدل VR2010V-IBL');
+  assert.equal(wrongChuck.ok,false);assert.ok(wrongChuck.flags.includes('spec-mismatch'));
+});
+test('inspectMarket: works without history, excludes weak matches and deduplicates sellers',()=>{
+  const {api}=makeEnv();
+  const r=api.Analysis.inspectMarket(100,[
+    {seller:'فروشگاه الف',sellerKey:'merchant:a',price:90,matchLevel:'high',flags:[],sourceId:'torob'},
+    {seller:'فروشگاه الف',sellerKey:'merchant:a',price:88,matchLevel:'high',flags:[],sourceId:'emalls'},
+    {seller:'فروشگاه ب',sellerKey:'merchant:b',price:110,matchLevel:'high',flags:[],sourceId:'basalam'},
+    {seller:'فروشگاه ج',sellerKey:'merchant:c',price:1,matchLevel:'high',flags:['low-coverage'],sourceId:'torob'}
+  ]);
+  assert.equal(r.mode,'current-results');assert.equal(r.count,2);assert.equal(r.min,88);assert.equal(r.median,99);assert.equal(r.verdict,'above-median');assert.match(r.note,/همین جست‌وجو/);
+});
+
+test('local tools: duplicate seller offers merge across differing source product IDs and alias prefixes', () => {
+  const {api}=makeEnv();
+  const merged=api.LocalTools.mergeOffers([
+    {productId:'torob-id-1',seller:'فروشگاه اسباب بازی بازی توی',sellerKey:'merchant:alias-a',sellerUrl:'https://shop.example/1',price:100,sourceId:'torob',ts:10,matchLevel:'high',matchConfidence:.9},
+    {productId:'basalam-id-2',seller:'بازی توی',sellerKey:'merchant:alias-b',sellerUrl:'https://shop.example/2',price:100,sourceId:'basalam',ts:20,matchLevel:'high',matchConfidence:.8}
+  ]);
+  assert.equal(merged.length,1); assert.deepEqual(Array.from(merged[0].sources),['torob','basalam']);
+  assert.equal(merged[0].sourceRecords.length,2); assert.deepEqual(Array.from(merged[0].sourceRecords,x=>x.sourceId),['torob','basalam']);
+  assert.equal(merged[0].sourceRecords[1].sellerUrl,'https://shop.example/2');
+  assert.equal(api.LocalTools.mergeOffers([merged[0],{seller:'بازی توی',price:101,sourceId:'emalls',matchLevel:'high'}]).length,2);
+});
+
+test('export: PNG blobs are downloaded byte-for-byte, without UTF-8 text prefix', () => {
+  const {api,w}=makeEnv(); const image=new w.Blob([new Uint8Array([0x89,0x50,0x4e,0x47])],{type:'image/png'});
+  assert.equal(api.Exporter.downloadBlob(image,'image/png'),image);
+  const text=api.Exporter.downloadBlob('گزارش','text/plain'); assert.equal(text.type,'text/plain;charset=utf-8');
+});
+
+test('local tools: product notes stay isolated by product key and survive JSON export/import', () => {
+  const {api}=makeEnv(); api.Store.load();
+  api.Store.touchProduct('shop:one',{title:'کالای یک'}); api.Store.touchProduct('shop:two',{title:'کالای دو'});
+  api.LocalTools.saveNote('shop:one','بررسی گارانتی');
+  assert.equal(api.LocalTools.note('shop:one'),'بررسی گارانتی'); assert.equal(api.LocalTools.note('shop:two'),'');
+  const backup=api.LocalTools.exportNotes(); api.Store.reset(); assert.equal(api.LocalTools.importNotes(backup),1);
+  assert.equal(api.LocalTools.note('shop:one'),'بررسی گارانتی'); assert.equal(api.LocalTools.note('shop:two'),'');
+});
+
+test('local tools: basket totals apply shipping once per order and keep unknown shipping unknown', () => {
+  const {api}=makeEnv(); const key1='one',key2='two';
+  const db=api.Store.get(); db.cart={items:[
+    {key:key1,title:'کالا ۱',qty:2,offers:[{seller:'نمونه',sellerKey:'sample',price:100,matchLevel:'high',sourceId:'torob',flags:[]}]},
+    {key:key2,title:'کالا ۲',qty:1,offers:[{seller:'نمونه',sellerKey:'sample',price:50,matchLevel:'high',sourceId:'torob',flags:[]}]}
+  ],shipping:{}};
+  let r=api.LocalTools.basketSummary(db.cart); assert.equal(r.completeStores[0].goods,250); assert.equal(r.completeStores[0].shipping,null); assert.equal(r.completeStores[0].total,null);
+  db.cart.shipping.sample={cost:'20',freeAbove:''}; r=api.LocalTools.basketSummary(db.cart); assert.equal(r.completeStores[0].total,270);
+  db.cart.items[1].offers=[]; r=api.LocalTools.basketSummary(db.cart); assert.equal(r.completeStores.length,0); assert.equal(r.allItemsHaveOffer,false);
+});
+
+test('local tools: report includes receive time and omits cookies and query string', () => {
+  const {api}=makeEnv(); const text=api.LocalTools.reportText({product:{title:'Product'},offers:[{seller:'Shop',price:50,sourceId:'torob',ts:1,matchLevel:'high',flags:[],sellerUrl:'https://shop.example/item'}],sources:{torob:{status:'ok'}}});
+  assert.match(text,/Shop: 50/); assert.doesNotMatch(text,/cookie|variant_id|\?secret/); assert.match(text,/دریافت/);
 });
 
 test('Digikala price-chart parser on the REAL API fixture: rial->toman, Jalali dates, gaps kept', () => {
@@ -101,25 +184,42 @@ test('extract: JSON-LD unit reconciliation (rial vs toman) like 8.7', () => {
 // ---- analysis: SYNTHETIC series, used only in tests ----
 const mk = (api, prices, opt = {}) => prices.map((p, i) => api.Model.point({ t: Date.UTC(2026, 8, 1, 12) + i * 86400000, price: p, rrp: opt.rrp?.[i] ?? null, seller: opt.seller || 'A', marketable: p != null, source: 'test' })).filter(x => x.price != null);
 const flat = (n, v) => Array(n).fill(v);
+const inspectAtEnd = (api, pts, ctx = {}) => api.Analysis.inspect(pts, { now: pts.length ? pts[pts.length - 1].t : Date.now(), ...ctx });
 
 test('inspector: insufficient data is never turned into a verdict', () => {
   const { api } = makeEnv();
-  assert.equal(api.Analysis.inspect(mk(api, flat(8, 100)), { currentPrice: 70 }).verdict, 'insufficient');
+  assert.equal(inspectAtEnd(api, mk(api, flat(8, 100)), { currentPrice: 70 }).verdict, 'insufficient');
   assert.equal(api.Analysis.inspect([]).verdict, 'insufficient');
-  const r = api.Analysis.inspect(mk(api, flat(25, 100)), { currentPrice: 100 }); assert.equal(r.verdict, 'insufficient'); assert.equal(r.detail, 'no-drop');
+  const r = inspectAtEnd(api, mk(api, flat(25, 100)), { currentPrice: 100 }); assert.equal(r.verdict, 'insufficient'); assert.equal(r.detail, 'no-drop');
 });
 test('inspector: genuine drop is confirmed', () => {
-  const { api } = makeEnv(); const r = api.Analysis.inspect(mk(api, [...flat(28, 1000), ...flat(2, 800)]), { currentPrice: 800, claimedOld: 1000 });
+  const { api } = makeEnv(); const r = inspectAtEnd(api, mk(api, [...flat(28, 1000), ...flat(2, 800)]), { currentPrice: 800, claimedOld: 1000 });
   assert.equal(r.verdict, 'confirmed'); assert.ok(Math.abs(r.numbers.realDropPct - 20) < 0.01);
 });
 test('inspector: price raised before campaign -> rise-signal (with explanation, not accusation)', () => {
   const { api } = makeEnv(); const s = [...flat(20, 1000), ...flat(6, 1500), ...flat(4, 900)];
-  const r = api.Analysis.inspect(mk(api, s), { currentPrice: 900, claimedOld: 1500 });
+  const r = inspectAtEnd(api, mk(api, s), { currentPrice: 900, claimedOld: 1500 });
   assert.equal(r.verdict, 'rise-signal'); assert.ok(r.signals.some(x => x.code === 'pre-rise')); assert.ok(r.reasons[0].includes('اثبات تخلف نیست'));
 });
 test('inspector: inflated claimed discount vs real baseline -> rise-signal', () => {
-  const { api } = makeEnv(); const r = api.Analysis.inspect(mk(api, flat(30, 1000)), { currentPrice: 950, claimedOld: 2000 });
+  const { api } = makeEnv(); const r = inspectAtEnd(api, mk(api, flat(30, 1000)), { currentPrice: 950, claimedOld: 2000 });
   assert.equal(r.verdict, 'rise-signal'); assert.ok(r.signals.some(x => x.code === 'claim-gap'));
+});
+test('inspector: stale history cannot certify a current discount', () => {
+  const { api } = makeEnv(); const pts = mk(api, [...flat(28, 1000), ...flat(2, 800)]);
+  const r = api.Analysis.inspect(pts, { currentPrice: 800, now: pts.at(-1).t + 8 * 86400000 });
+  assert.equal(r.verdict, 'insufficient'); assert.equal(r.detail, 'stale'); assert.equal(r.confidence, 'low');
+});
+test('inspector: ambiguous multi-variant history cannot be compared without user confirmation', () => {
+  const { api } = makeEnv(); const pts = mk(api, [...flat(28, 1000), ...flat(2, 800)]);
+  const r = inspectAtEnd(api, pts, { currentPrice: 800, variantCount: 3, variantVerified: false });
+  assert.equal(r.verdict, 'insufficient'); assert.equal(r.detail, 'variant-ambiguous');
+  const confirmed = inspectAtEnd(api, pts, { currentPrice: 800, variantCount: 3, variantVerified: true });
+  assert.equal(confirmed.verdict, 'confirmed');
+});
+test('inspector: a reference price below current price is not treated as an advertised discount', () => {
+  const { api } = makeEnv(); const r = inspectAtEnd(api, mk(api, flat(30, 1000)), { currentPrice: 950, claimedOld: 900 });
+  assert.equal(r.numbers.claimedOld, null); assert.equal(r.numbers.claimedPct, null);
 });
 test('stats: gaps are not interpolated; non-marketable excluded; heldLow ignores one-day dip', () => {
   const { api } = makeEnv(); const pts = mk(api, [100, 100, 50, 100, 100]); pts.splice(1, 1);
@@ -151,6 +251,14 @@ test('Net: refuses non-allow-listed domains', async () => {
   const { api } = makeEnv({}.x, undefined, { GM_xmlhttpRequest: () => { throw new Error('must not be called'); } });
   await assert.rejects(api.Net.request('https://evil.example.com/x'), /دامنهٔ مجاز نیست/);
 });
+test('Net JSON parser: handles BOM, anti-XSSI and JSONP; diagnoses HTML without exposing the body',()=>{
+  const {api}=makeEnv();
+  assert.equal(api.Net.parseJsonResponse('\uFEFF {"ok":1}').ok,1);
+  assert.equal(api.Net.parseJsonResponse(")]}'\n{\"ok\":2}").ok,2);
+  assert.equal(api.Net.parseJsonResponse('site.search({"ok":3});').ok,3);
+  assert.throws(()=>api.Net.parseJsonResponse('<!doctype html><title>blocked</title>'),/HTML.*ضدربات/);
+  assert.throws(()=>api.Net.parseJsonResponse('<html>PRIVATE</html>'),e=>!e.message.includes('PRIVATE'));
+});
 
 // ---- integration with MOCKED network (shapes taken from the 8.7 code and the real Digikala fixtures) ----
 function mockGM(routes) {
@@ -163,16 +271,19 @@ const TOROB_SELLERS = { results: [
   { shop_name: 'دیجی‌کالا', domain: 'digikala.com', price: 2200000, page_url: 'https://torob.com/r/1' },
   { shop_name: 'ایمالز', domain: 'emalls.ir', price: 2050000, page_url: 'https://torob.com/r/2' },
   { shop_name: 'ایمالز', domain: 'emalls.ir', price: 2150000, page_url: 'https://torob.com/r/3' },
-  { shop_name: 'shop.example.ir', price: 1990000, page_url: 'https://torob.com/r/4' }] };
+  { shop_name: 'shop.example.ir', price: 1990000, page_url: 'https://torob.com/r/4' },
+  { shop_name: 'موجودی‌تمام', price: 1500000, availability: false, page_url: 'https://torob.com/r/5' },
+  { shop_name: 'اقساط‌دار', price: 1800000, availability: true, installment: { providers:[{short_title:'۴ قسط ۴۵۰ هزار'}] }, page_url: 'https://torob.com/r/6' }] };
 
 test('E2E (mock net): Torob picks the right base product, dedups sellers, DOES NOT use the wrong model', async () => {
   const routes = [{ m: 'base-product/search', body: TOROB_SEARCH }, { m: 'base-product/sellers', body: TOROB_SELLERS }, { m: '/price-chart/', body: J('fx_price_chart.json') }, { m: '/product/v1/products/', body: J('fx_product.json') }];
   const { api, w } = makeEnv(BUYBOX, undefined, { GM_xmlhttpRequest: mockGM(routes) });
   api.Store.load(); await api.App.refreshProduct(); await api.App.runCompare();
-  const s = api.App.state; assert.equal(s.sources.torob.status, 'ok'); assert.equal(s.offers.length, 3);
-  assert.ok(!s.offers.some(o => o.price === 2590000)); const em = s.offers.find(o => o.sellerKey === 'emalls.ir'); assert.equal(em.price, 2050000); assert.ok(em.flags.includes('dedup:2'));
+  const s = api.App.state; assert.equal(s.sources.torob.status, 'ok'); assert.equal(s.offers.length + s.possibleOffers.length, 4);
+  const offers=s.offers.concat(s.possibleOffers); assert.ok(!offers.some(o => o.price === 2590000)); const em = offers.find(o => o.sellerKey === 'emalls.ir'); assert.equal(em.price, 2050000); assert.ok(em.flags.includes('dedup:2'));
+  assert.ok(!offers.some(o=>o.seller==='موجودی‌تمام')); assert.equal(offers.find(o=>o.seller==='اقساط‌دار').price,1800000); assert.equal(offers.find(o=>o.seller==='اقساط‌دار').hasInstallments,true);
   assert.equal(em.shippingCost, null); assert.ok(em.ts > 0 && em.dataSource.startsWith('torob:'));
-  assert.equal(s.sources.emalls.status, 'unavailable'); assert.equal(s.sources.basalam.status, 'unavailable');
+  assert.ok(api.Sources.registry.emalls.implemented && api.Sources.registry.basalam.implemented);
 });
 
 test('E2E (mock net): Torob failure is isolated; history still loads; price source reported', async () => {
@@ -191,11 +302,11 @@ test('UI: exactly ONE panel host, mount is idempotent, every tab renders, legacy
   assert.equal(w.document.querySelectorAll('#ghafel-pro-host').length, 1);
   await api.App.refreshProduct(); await api.App.runCompare(); await new Promise(r => setTimeout(r, 50));
   const root = w.document.getElementById('ghafel-pro-host').shadowRoot;
-  const cr = root.querySelectorAll('.credit a'); assert.equal(cr.length, 2); assert.deepEqual([...cr].map(a => a.href), ['https://t.me/RealMahdi_a', 'https://t.me/GHAFEL_com']); assert.ok([...cr].every(a => a.rel.includes('noopener'))); assert.ok(root.querySelector('.credit').textContent.includes('GHAFEL_com') && root.querySelector('.credit').textContent.includes('RealMahdi_a')); assert.ok(root.querySelector('#pill').textContent.includes('تخفیف‌سنج'));
+  const cr = root.querySelectorAll('.primary-links a,.foot-credits a'); assert.equal(cr.length, 4); assert.ok([...cr].some(a=>a.href==='https://daramet.com/realmahdi')&&[...cr].some(a=>a.href==='https://t.me/RealMahdi_a')&&[...cr].some(a=>a.href==='https://t.me/GHAFEL_com')); assert.ok([...cr].every(a => a.rel.includes('noopener'))); const creditText=[...root.querySelectorAll('.foot')].map(x=>x.textContent).join(' '); assert.ok(creditText.includes('GHAFEL_com') && creditText.includes('RealMahdi_a') && creditText.includes('۶٬۴۰۰') && creditText.includes('ایده') && creditText.includes('سازنده و توسعه‌دهنده')); assert.ok(!creditText.includes('سازندهٔ اصلی')); assert.ok(root.querySelector('#pill').textContent.includes('تخفیف‌سنج'));
   assert.ok(root.querySelector('#price').textContent.includes('نوار خرید'));
-  for (const t of ['compare', 'history', 'inspect', 'watch', 'settings', 'log']) { api.App.state.tab = t; api.UI.render(); assert.ok(root.querySelector('#body').innerHTML.length > 20, t); }
-  api.App.state.tab = 'log'; api.UI.render(); assert.ok(root.querySelector('.banner').textContent.includes('ghpro12-host'));
-  api.App.state.tab = 'compare'; api.UI.render(); assert.ok(root.querySelectorAll('.offer').length === 3);
+  for (const t of ['compare', 'history', 'watch','tools','settings']) { api.App.state.tab = t; api.UI.render(); assert.ok(root.querySelector('#body').innerHTML.length > 20, t); assert.ok(root.querySelectorAll('#tabs .tab').length<=5); }
+  api.App.state.tab = 'tools'; api.App.state.toolsView='log'; api.UI.render(); assert.ok(root.querySelector('.banner').textContent.includes('ghpro12-host'));
+  api.App.state.tab = 'compare'; api.UI.render(); assert.ok(root.querySelectorAll('.offer').length === api.App.state.offers.length);
   assert.ok(![...root.querySelectorAll('.offer')].some(e => e.textContent.includes('TWSDX')) && !root.innerHTML.includes('2,590,000') && !root.innerHTML.includes('۲٬۵۹۰٬۰۰۰'));
   assert.ok(root.innerHTML.includes('نتایج ردشده'));
 });
@@ -218,7 +329,8 @@ test('local history: weak price source or empty title is not recorded', async ()
 
 test('UI: pill is draggable (drag moves + saves, tap opens); wide toggle; show-all for long lists; chrome never shrinks', async () => {
   const many = { results: Array.from({ length: 9 }, (_, i) => ({ shop_name: 'shop' + i + '.ir', price: 2000000 + i * 1000, page_url: 'https://torob.com/r/' + i })) };
-  const routes = [{ m: 'base-product/search', body: TOROB_SEARCH }, { m: 'base-product/sellers', body: many }, { m: '/price-chart/', body: J('fx_price_chart.json') }, { m: '/product/v1/products/', body: J('fx_product.json') }];
+  const exactSearch={search_id:'sid',results:[{name1:'هدفون بلوتوثی موزیک آپولو مدل YRB/22',name2:'',price:2100000,random_key:'exact',is_adv:false}]};
+  const routes = [{ m: 'base-product/search', body: exactSearch }, { m: 'base-product/sellers', body: many }, { m: '/price-chart/', body: J('fx_price_chart.json') }, { m: '/product/v1/products/', body: J('fx_product.json') }];
   const { api, w } = makeEnv(BUYBOX, undefined, { GM_xmlhttpRequest: mockGM(routes) });
   api.Store.load(); api.UI.mount(); await api.App.refreshProduct(); await api.App.runCompare(); await new Promise(r => setTimeout(r, 50));
   const host = w.document.getElementById('ghafel-pro-host'), root = host.shadowRoot, pill = root.querySelector('#pill');
@@ -244,7 +356,7 @@ test('torob: query ladder falls back to short brand+model query and reports what
   const gm = routeBy(u => { urls.push(u); if (u.includes('base-product/search')) return { body: { search_id: 's', results: /query=[^&]*yrb22/.test(u) ? [CAND('مشکی', 2100000, 'k1')] : [] } }; if (u.includes('/sellers/')) return { body: TOROB_SELLERS }; return null; });
   const { api, w } = makeEnv(BUYBOX, undefined, { GM_xmlhttpRequest: gm });
   api.Store.load(); await api.App.refreshProduct(); await api.App.runCompare();
-  const t = api.App.state.sources.torob; assert.equal(t.status, 'ok'); assert.equal(t.tried.length, 2); assert.match(t.query, /yrb22/); assert.equal(api.App.state.offers.length, 3); w.close();
+  const t = api.App.state.sources.torob; assert.equal(t.status, 'ok'); assert.equal(t.tried.length, 1); assert.match(t.query, /yrb22/); assert.equal(api.App.state.offers.length + api.App.state.possibleOffers.length, 4); w.close();
 });
 
 test('torob: candidate switch replaces only Torob offers; manual query overrides the ladder', async () => {
@@ -254,21 +366,21 @@ test('torob: candidate switch replaces only Torob offers; manual query overrides
     if (u.includes('prk=k2')) return { body: { results: [{ shop_name: 'B', price: 2250000, page_url: 'https://torob.com/r/b' }] } }; return null; });
   const { api, w } = makeEnv(BUYBOX, undefined, { GM_xmlhttpRequest: gm });
   api.Store.load(); await api.App.refreshProduct(); await api.App.runCompare();
-  let st = api.App.state; assert.equal(st.sources.torob.candidates.length, 2); assert.equal(st.sources.torob.chosenKey, 'k1'); assert.equal(st.offers[0].seller, 'A');
-  await api.App.pickCandidate('k2'); assert.equal(st.offers.length, 1); assert.equal(st.offers[0].seller, 'B'); assert.equal(st.sources.torob.chosenKey, 'k2');
+  let st = api.App.state; const visible=()=>st.offers.concat(st.possibleOffers); assert.equal(st.sources.torob.candidates.length, 2); assert.equal(st.sources.torob.chosenKey, 'k1'); assert.equal(visible()[0].seller, 'A');
+  await api.App.pickCandidate('k2'); assert.equal(visible().length, 1); assert.equal(visible()[0].seller, 'B'); assert.equal(st.sources.torob.chosenKey, 'k2');
   searches.length = 0; await api.App.runCompare({ query: 'yrb22 apolo' }); assert.equal(searches.length, 1); assert.match(searches[0], /query=yrb22 apolo/); assert.deepEqual([...st.sources.torob.tried], ['yrb22 apolo']); w.close();
 });
 
 test('UI v14: tab memory, table view, resize + reset, edge snap, shortcut, manual-search box', async () => {
-  const gm = routeBy(u => u.includes('base-product/search') ? { body: { search_id: 's', results: [CAND('مشکی', 2100000, 'k1')] } } : u.includes('/sellers/') ? { body: TOROB_SELLERS } : null);
+  const gm = routeBy(u => u.includes('base-product/search') ? { body: { search_id: 's', results: [{name1:'هدفون بلوتوثی موزیک آپولو مدل YRB/22',name2:'',price:2100000,random_key:'k1',is_adv:false}] } } : u.includes('/sellers/') ? { body: TOROB_SELLERS } : null);
   const { api, w } = makeEnv(BUYBOX, undefined, { GM_xmlhttpRequest: gm });
   api.Store.load(); api.Store.get().settings.tab = 'watch'; api.UI.mount();
   const host = w.document.getElementById('ghafel-pro-host'), root = host.shadowRoot;
   host.getBoundingClientRect = () => { const l = parseFloat(host.style.left) || 0, t = parseFloat(host.style.top) || 0; return { left: l, top: t, width: 150, height: 40, right: l + 150, bottom: t + 40 }; };
-  assert.equal(api.App.state.tab, 'watch'); assert.ok(root.querySelector('.tab.on').textContent.includes('واچ‌لیست'));
+  assert.equal(api.App.state.tab, 'watch'); assert.ok(root.querySelector('.tab.on').textContent.includes('پیگیری'));
   root.querySelector('[data-tab="compare"]').click(); assert.equal(api.Store.get().settings.tab, 'compare'); assert.ok(root.querySelector('#q'));
   await api.App.refreshProduct(); await api.App.runCompare(); await new Promise(r => setTimeout(r, 30));
-  root.querySelector('[data-act="toggleTable"]').click(); assert.equal(api.Store.get().settings.table, true); assert.equal(root.querySelectorAll('table.tb tr').length, 3); assert.equal(root.querySelectorAll('.offer').length, 0);
+  root.querySelector('[data-act="toggleTable"]').click(); assert.equal(api.Store.get().settings.table, true); assert.equal(root.querySelectorAll('table.tb tr').length, api.App.state.offers.length); assert.equal(root.querySelectorAll('.offer').length, 0);
   const ev = (el, t, x, y) => el.dispatchEvent(new w.MouseEvent(t, { clientX: x, clientY: y, bubbles: true }));
   await new Promise(r => setTimeout(r, 40)); host.style.left = '0px'; host.style.top = '0px';
   const pill = root.querySelector('#pill'); ev(pill, 'pointerdown', 10, 10); ev(pill, 'pointermove', 20, 300); ev(pill, 'pointerup', 20, 300);
@@ -322,7 +434,7 @@ test('App: a 429 on price-chart sets a cooldown; automatic retry is skipped unti
 
 test('UI: history tab disables "دریافت دوباره" and shows a countdown while in cooldown', async () => {
   const { api, w } = makeEnv(BUYBOX, undefined, { GM_xmlhttpRequest: o => setTimeout(() => o.onload({ status: 404, responseText: '' }), 0) }); api.Store.load(); api.UI.mount();
-  await api.App.refreshProduct(); api.App.state.tab = 'history'; api.App.state.historyCooldownUntil = Date.now() + 12000; api.UI.render();
+  await api.App.refreshProduct(); api.App.state.tab = 'history'; api.App.state.historyView='history'; api.App.state.historyCooldownUntil = Date.now() + 12000; api.UI.render();
   const root = w.document.getElementById('ghafel-pro-host').shadowRoot;
   const btn = root.querySelector('[data-act="reloadHistory"]'); assert.ok(btn.hasAttribute('disabled')); assert.match(btn.textContent, /منتظر بمانید/);
 });
@@ -345,6 +457,61 @@ test('history: exact variant title wins over an earlier partial color match', ()
   const chart = { variants: [{ id: '0', title: 'سفید', points: [] }, { id: '1', title: 'سفید صدفی', points: [] }] };
   const picked = api.Sources.dk.pickVariant(chart, ['سفید صدفی', 'سفید']);
   assert.equal(picked.variant.title, 'سفید صدفی'); assert.equal(picked.exact, true);
+});
+
+test('matching: extra or multi-variant specs stay possible, never exact', () => {
+  const { api } = makeEnv();
+  const source = 'گوشی سامسونگ Galaxy A07 128GB RAM 4GB';
+  const clear = api.Match.evaluate(source, 'گوشی سامسونگ Galaxy A07 128GB RAM 4GB');
+  const ambiguous = api.Match.evaluate(source, 'گوشی سامسونگ Galaxy A07 ظرفیت 64GB و 128GB RAM 4GB و 6GB');
+  const underSpecified = api.Match.evaluate('گوشی Apple iPhone 15 128GB', 'گوشی Apple iPhone 15 128GB RAM 6GB');
+  assert.equal(api.Match.exact(clear), true);
+  assert.equal(ambiguous.ok, true); assert.equal(ambiguous.level, 'medium'); assert.ok(ambiguous.flags.includes('ambiguous-spec')); assert.equal(api.Match.exact(ambiguous), false);
+  assert.equal(underSpecified.ok, true); assert.equal(underSpecified.level, 'medium'); assert.equal(api.Match.exact(underSpecified), false);
+});
+
+test('Basalam live-source adapter: rial conversion, stock filtering, variant caution, and no secret', async () => {
+  const calls=[];
+  const body={products:[
+    {id:11,name:'گوشی موبایل سامسونگ Galaxy A07 128GB RAM 4GB',price:635000000,primaryPrice:635000000,IsAvailable:true,IsSaleable:true,stock:2,has_variation:false,salampay_installments:[2],vendor:{name:'فروشگاه نمونه',identifier:'sample-shop'}},
+    {id:12,name:'گوشی موبایل سامسونگ Galaxy A07 128GB RAM 4GB',price:600000000,IsAvailable:false,IsSaleable:false,vendor:{name:'ناموجود'}}
+  ]};
+  const {api}=makeEnv(undefined,undefined,{GM_xmlhttpRequest:o=>{calls.push(o);setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(body)}),0);}});
+  const result=await api.Sources.basalam.fetch({title:'گوشی موبایل سامسونگ Galaxy A07 128GB RAM 4GB',brand:'سامسونگ'});
+  assert.equal(result.offers.length,1);assert.equal(result.offers[0].price,63500000);assert.equal(result.offers[0].availability,true);
+  assert.equal(result.offers[0].hasInstallments,true);assert.equal(result.offers[0].seller,'فروشگاه نمونه');assert.equal(result.offers[0].matchLevel,'high');
+  assert.ok(calls[0].url.startsWith('https://services.basalam.com/'));assert.equal(calls[0].anonymous,true);assert.equal(calls[0].headers.Authorization,undefined);
+});
+
+test('Emalls live-source adapter: reads exact matching shop offers, update label, and filters locked/out-of-stock rows', async () => {
+  const calls=[],title='گوشی موبایل سامسونگ Galaxy A07 128GB RAM 4GB',buy='https://click.emalls.ir/click?item=1';
+  const emallsSearch={lstsearchresualt:[{id:7654321,title,price:'۵۶,۴۰۰,۰۰۰',offcount:2,lupdate:'(۲ روز پیش)',used:false,isTak:false}]};
+  const shopRows=[
+    {Shoptitle:'فروشگاه نمونه',Shopid:345,Price:56400000,ismojood:true,Islock:false,endlist:0,Buyurl:[...buy].reverse().join(''),lastupdate:'۲ روز پیش'},
+    {Shoptitle:'فروشگاه ناموجود',Shopid:346,Price:1,ismojood:false,Islock:false,endlist:0,Buyurl:'',lastupdate:'۱ ماه پیش'}
+  ];
+  const {api}=makeEnv(undefined,undefined,{GM_xmlhttpRequest:o=>{calls.push(o);const result=o.url.includes('/WebShopProduct')?shopRows:emallsSearch;setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(result)}),0);}});
+  const result=await api.Sources.emalls.fetch({title,brand:'سامسونگ'});
+  assert.equal(calls.length,2);assert.equal(calls[0].method,'POST');assert.match(calls[0].data,/entekhab=listitemv2/);assert.match(calls[0].url,/swservice\/site_search/);
+  assert.equal(result.offers.length,1);assert.equal(result.offers[0].seller,'فروشگاه نمونه');assert.equal(result.offers[0].price,56400000);
+  assert.equal(result.offers[0].priceTimeLabel,'۲ روز پیش');assert.equal(result.offers[0].priceRecordedAt,null);assert.equal(result.offers[0].sellerUrl,buy);
+  assert.equal(calls[0].anonymous,true);assert.equal(calls[0].headers.Authorization,undefined);
+});
+
+test('Emalls: skips an exact but empty listing and keeps searching other exact candidates', async () => {
+  const search={lstsearchresualt:[
+    {id:101,title:'گوشی سامسونگ Galaxy A07 128GB RAM 4GB',price:'۶۰,۰۰۰,۰۰۰',used:false},
+    {id:102,title:'گوشی سامسونگ Galaxy A07 128GB RAM 4GB',price:'۶۱,۰۰۰,۰۰۰',used:false}
+  ]};
+  const calls=[];
+  const {api}=makeEnv(undefined,undefined,{GM_xmlhttpRequest:o=>{
+    calls.push(o);
+    const body=o.url.includes('/WebShopProduct')?(o.data.includes('id=101')?[]:[{Shoptitle:'فروشندهٔ فعال',Shopid:1,Price:61000000,ismojood:true,Islock:false,endlist:0,Buyurl:'https://shop.example/item',lastupdate:'امروز'}]):search;
+    setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(body)}),0);
+  }});
+  const result=await api.Sources.emalls.fetch({title:'گوشی سامسونگ Galaxy A07 128GB RAM 4GB'});
+  assert.equal(calls.filter(x=>x.url.includes('/WebShopProduct')).length,2);
+  assert.equal(result.offers.length,1);assert.equal(result.offers[0].seller,'فروشندهٔ فعال');
 });
 
 test('safety: seller URLs allow only HTTP(S)', () => {

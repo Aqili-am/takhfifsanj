@@ -1,7 +1,7 @@
 /* ===== CreditGuard: tamper-evident attribution check (deterrent, not an unbreakable lock — see docs/ANTI_TAMPER_FA.md) ===== */
 const CreditGuard = (() => {
-  const CREDITS = 'Original Creator: GHAFEL_com (https://t.me/GHAFEL_com) | Upgrade & Development: RealMahdi_a (https://t.me/RealMahdi_a)';
-  const EXPECTED_HASH = '4efb3f26b39fa183f67c13c9c1b60732b6d35f406fab238ae6ebd3640e7b767e';
+  const CREDITS = 'Initial Idea & Base Engine: GHAFEL_com (https://t.me/GHAFEL_com) | Creator & Development: RealMahdi_a (https://t.me/RealMahdi_a)';
+  const EXPECTED_HASH = 'd8c8817b9390e7f3d62a81c673a6e2220b44533de05d12a1982b5b89a3e7f6a3';
   let ok = null;
   async function verify() {
     if (ok !== null) return ok;
