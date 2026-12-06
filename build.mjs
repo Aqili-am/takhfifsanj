@@ -4,7 +4,7 @@ const body = files.map(f => `\n// ---- ${f} ----\n` + fs.readFileSync(path.join(
 const HEADER = `// ==UserScript==
 // @name         تخفیف‌سنج
 // @namespace    ghafel-com-pro
-// @version      15.4.5
+// @version      15.4.6
 // @description  مقایسهٔ قیمت ترب، باسلام و ایمالز، تاریخچهٔ دیجی‌کالا و ابزار خرید محلی — یک پنل واحد
 // @author       RealMahdi_a (Creator & Development)
 // @contributor  GHAFEL_com (Initial Idea & Base Engine)
@@ -43,7 +43,7 @@ const HEADER = `// ==UserScript==
 // @noframes
 // @run-at       document-idle
 // ==/UserScript==
-/* تخفیف‌سنج 15.4.5 — Initial Idea & Base Engine: GHAFEL_com (https://t.me/GHAFEL_com) · Creator & Development: RealMahdi_a (https://t.me/RealMahdi_a) · Website: https://aqilistudio.ir/
+/* تخفیف‌سنج 15.4.6 — Initial Idea & Base Engine: GHAFEL_com (https://t.me/GHAFEL_com) · Creator & Development: RealMahdi_a (https://t.me/RealMahdi_a) · Website: https://aqilistudio.ir/
    Built from readable modules in /src. The 8.7 engine logic is preserved in src/06-extract.js (extraction),
    src/07-match.js (baseline rule) and src/08-sources.js (Torob flow). */
 `;

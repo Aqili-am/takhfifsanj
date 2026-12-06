@@ -125,6 +125,29 @@ test('E2E: content -> background -> real fetch (mocked) -> Torob offers + Digika
   w.close();
 });
 
+test('E2E Emalls: MV3 service worker GETs public search and seller HTML without Referer', async () => {
+  const chromeMock=makeBus(),emallsCalls=[];
+  const fxRead=p=>JSON.parse(fs.readFileSync(path.join(here,'..','tests',p),'utf8'));
+  const routes=[{m:'base-product/search',body:TOROB_SEARCH},{m:'base-product/sellers',body:TOROB_SELLERS},
+    {m:'/price-chart/',body:fxRead('fx_price_chart.json')},{m:'/product/v1/products/',body:fxRead('fx_product.json')}];
+  const otherFetch=fetchRouter(routes);
+  const queryHtml=`<div id="listdiv"><div class="product-block-parent in" id="prd-in-i8765432-e0"><div class="prd-info"><h2><a class="prd-name" href="/مشخصات_هدفون~id~8765432">هدفون بلوتوثی موزیک آپولو مدل YRB22</a></h2><div class="prd-price"><span>۲,۱۵۰,۰۰۰</span></div></div></div></div><div id="BoxPaging"></div>`;
+  const productHtml=`<div class="shop-row exId-1 shop" data-mojod="1" endlist="0" data-sname="فروشندهٔ ایمالز"><a class="shoplogotitle">فروشندهٔ ایمالز</a><div class="shop-prd-info"><h3 class="nameH3">هدفون بلوتوثی موزیک آپولو مدل YRB22</h3></div><div class="shop-prd-price"><span class="shop-price esrever">۲,۱۵۰,۰۰۰</span><span class="lbl-update esrever">آخرین تغییر قیمت: <span>امروز</span></span></div></div>`;
+  const fetchImpl=async(url,init={})=>{
+    if(new URL(url).hostname==='emalls.ir'){
+      emallsCalls.push({url,method:init.method||'GET',headers:init.headers||{}});
+      return {ok:true,status:200,text:async()=>url.includes('~id~8765432')?productHtml:queryHtml};
+    }
+    return otherFetch(url,init);
+  };
+  wireBackground(chromeMock,fetchImpl);
+  const {w,api}=makeContentEnv(BUYBOX,chromeMock);await api.Store.ready;await api.App.refreshProduct();await api.App.runCompare();await new Promise(r=>setTimeout(r,60));
+  const s=api.App.state,offer=s.offers.concat(s.possibleOffers).find(x=>x.sourceId==='emalls');
+  assert.equal(s.sources.emalls.status,'ok');assert.equal(offer.seller,'فروشندهٔ ایمالز');assert.equal(offer.price,2150000);assert.equal(offer.priceTimeLabel,'امروز');
+  assert.ok(emallsCalls.length>=2);assert.ok(emallsCalls.every(x=>x.method==='GET'));assert.equal(emallsCalls.filter(x=>x.url.includes('~id~8765432')).length,1);assert.ok(emallsCalls.every(x=>!Object.keys(x.headers).some(k=>k.toLowerCase()==='referer')));
+  w.close();
+});
+
 test('background: Net refuses non-allow-listed domains even if asked directly (defense in depth)', async () => {
   const chromeMock = makeBus(); const api = runBackground(chromeMock, async () => ({ ok: true, status: 200, text: async () => '{}' }));
   await assert.rejects(api.Net.request('https://evil.example.com/x'), /مجاز نیست/);

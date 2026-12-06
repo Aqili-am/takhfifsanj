@@ -378,32 +378,67 @@ const Sources = (() => {
   // Emalls public read-only search and seller list. No login or private credential is sent.
   const emalls = {
     id:'emalls',label:'ایمالز',kind:'offers',implemented:true,hosts:['emalls.ir'],
-    note:'جست‌وجوی endpoint عمومی سایت و دریافت فروشنده‌ها؛ API رسمی مستند نیست و ممکن است تغییر کند',
+    note:'خواندن صفحهٔ عمومی نتایج و صفحهٔ فروشندگان؛ بدون حساب یا کلید خصوصی',
     cache:new Map(),
     path(query){return '/'+encodeURIComponent('لیست-قیمت').replace(/%7E/gi,'~')+'~skey~'+encodeURIComponent(String(query||'').trim()).replace(/%7E/gi,'~');},
+    decodeHtml(s){return String(s??'').replace(/&#x([\da-f]{1,6});?/gi,(_,n)=>{const cp=parseInt(n,16);return cp<=0x10ffff?String.fromCodePoint(cp):'';}).replace(/&#(\d{1,7});?/g,(_,n)=>{const cp=Number(n);return cp<=0x10ffff?String.fromCodePoint(cp):'';}).replace(/&(?:amp|quot|apos|lt|gt|nbsp);/gi,x=>({'&amp;':'&','&quot;':'"','&apos;':"'",'&lt;':'<','&gt;':'>','&nbsp;':' '})[x.toLowerCase()]||x);},
+    text(html){return emalls.decodeHtml(String(html||'').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,' ').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,' ').replace(/<[^>]*>/g,' ')).replace(/[\s\u200c]+/g,' ').trim();},
+    attr(tag,name){const esc=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),m=new RegExp(`(?:^|\\s)${esc}\\s*=\\s*(["'])([\\s\\S]*?)\\1`,'i').exec(tag||'');return m?emalls.decodeHtml(m[2]):'';},
+    elements(html,className){const re=/<([a-z][\w:-]*)\b[^>]*\bclass\s*=\s*(["'])([^"']*)\2[^>]*>/gi,starts=[];let m;while((m=re.exec(html||''))){if((' '+m[3]+' ').includes(' '+className+' '))starts.push({start:m.index,openEnd:re.lastIndex,tag:m[0]});}return starts.map((x,i)=>({tag:x.tag,html:(html||'').slice(x.start,starts[i+1]?.start??(html||'').length)}));},
+    parseSearchHtml(html,current){
+      if(!/<div\b[^>]*\bid=["']listdiv["']/i.test(html))throw new Error('صفحهٔ نتایج ایمالز ساختار شناخته‌شده ندارد');
+      const list=/<div\b[^>]*\bid=["']listdiv["'][^>]*>([\s\S]*?)(?=<div\b[^>]*\bid=["'](?:BoxPaging|boxPaging)["']|<\/main\b|$)/i.exec(html)?.[1]||html;
+      const rows=[];
+      for(const block of emalls.elements(list,'product-block-parent')){
+        const m=/\bid=["']prd-(?:in|ex)-i(\d+)-e\d+["']/i.exec(block.tag),id=Number(m?.[1])||0;
+        const titleTag=/<a\b[^>]*\bclass=["'][^"']*\bprd-name\b[^"']*["'][^>]*>([\s\S]*?)<\/a\s*>/i.exec(block.html);
+        const title=emalls.text(titleTag?.[1]||'');
+        if(!title||!id)continue; // External ad cards may hide names in an opaque page script; do not guess them.
+        const href=titleTag?emalls.attr(titleTag[0].slice(0,titleTag[0].indexOf('>')+1),'href'):'';
+        const priceHtml=/<div\b[^>]*class=["'][^"']*\bprd-price\b[^"']*["'][^>]*>[\s\S]*?<span\b[^>]*>([\s\S]*?)<\/span>/i.exec(block.html)?.[1]||'';
+        const price=emalls.parsePrice(emalls.text(priceHtml));
+        const count=/(?:مشاهده\s*فروشندگان|فروشندگان)\s*\(\s*([\d,٬،۰-۹٠-٩]+)\s*\)/.exec(emalls.text(block.html));
+        const update=/<(?:span|div)\b[^>]*class=["'][^"']*\blbl-update\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)\s*>/i.exec(block.html)?.[1]||'';
+        rows.push({id,title,price:String(price||''),offcount:count?emalls.parsePrice(count[1]):0,lupdate:emalls.text(update),link:href?new URL(href,'https://emalls.ir').href:current,used:false,isTak:false});
+      }
+      return rows;
+    },
+    parseSellerHtml(html,id){
+      const rows=[];
+      for(const block of emalls.elements(html,'shop-row')){
+        const available=emalls.attr(block.tag,'data-mojod'),ended=emalls.attr(block.tag,'endlist'),used=emalls.attr(block.tag,'isused');
+        if((available&&available!=='1')||ended==='1'||used==='true')continue;
+        const shopTag=/<a\b[^>]*\bclass=["'][^"']*\bshoplogotitle\b[^"']*["'][^>]*>([\s\S]*?)<\/a\s*>/i.exec(block.html);
+        const seller=emalls.text(shopTag?.[1]||emalls.attr(block.tag,'data-sname'));
+        const priceTag=/<span\b[^>]*\bclass=["'][^"']*\bshop-price\b[^"']*["'][^>]*>([\s\S]*?)<\/span\s*>/i.exec(block.html);
+        // The visible shop-price is in Toman; data-price may be Rial.
+        const price=emalls.parsePrice(emalls.text(priceTag?.[1]||''));
+        if(!seller||!price)continue;
+        const linkTag=/<span\b[^>]*\bclass=["'][^"']*\bshop-button\b[^"']*["'][^>]*>/i.exec(block.html),reversed=linkTag?emalls.attr(linkTag[0],'data-esrever'):'';
+        const timeTag=/آخرین\s+تغییر\s+قیمت:\s*<span\b[^>]*>([\s\S]*?)<\/span\s*>/i.exec(block.html);
+        const installment=/\bclass=["'][^"']*\baghsati\b/i.test(block.html);
+        rows.push({seller,price,sellerUrl:emalls.reverseUrl(reversed),priceTimeLabel:emalls.text(timeTag?.[1]||''),hasInstallments:installment});
+      }
+      return rows;
+    },
     async search(query){
       const current='https://emalls.ir'+emalls.path(query),cached=emalls.cache.get(current);
       if(cached&&cached.until>Date.now())return cached.value;
-      const data=new URLSearchParams({entekhab:'listitemv2',currenturl:current,attfilters:'',minprice:'0',maxprice:'0',brandid:'0',findstr:'',pagenum:'1',exist:'1',shop:'0',sort:'vd'});
-      const value=await Net.json('https://emalls.ir/swservice/site_search',{method:'POST',data:data.toString(),accept:'application/json, text/javascript, */*; q=0.01',
-        contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},referer:current,timeout:18000});
+      const html=await Net.request(current,{method:'GET',accept:'text/html,application/xhtml+xml',timeout:18000});
+      const value={lstsearchresualt:emalls.parseSearchHtml(html,current)};
       const result={value,current};emalls.cache.set(current,{value:result,until:Date.now()+90000});return result;
     },
     parsePrice(v){const n=U.digits(String(v??'')).replace(/\D/g,'');return n?Number(n):0;},
     reverseUrl(v){const s=String(v||'');if(!s||s==='#')return '';try{const u=new URL([...s].reverse().join(''));return /^https?:$/.test(u.protocol)?u.href:'';}catch{return ''; }},
-    async sellerOffers(id,title,ev){
-      const path='/'+encodeURIComponent('مشخصات').replace(/%7E/gi,'~')+'~id~'+encodeURIComponent(String(id)),referer='https://emalls.ir'+path;
-      const data=new URLSearchParams({id:String(id),startfrom:'0'});
-      const rows=await Net.json('https://emalls.ir/swservice/webshopproduct/WebShopProduct',{method:'POST',data:data.toString(),accept:'application/json, text/javascript, */*; q=0.01',
-        contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'X-Requested-With':'XMLHttpRequest','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},referer,timeout:18000});
+    async sellerOffers(id,title,ev,productUrl){
+      const fallback='https://emalls.ir/'+encodeURIComponent('مشخصات').replace(/%7E/gi,'~')+'~id~'+encodeURIComponent(String(id));
+      const url=productUrl&&/^https:\/\/emalls\.ir\//.test(productUrl)?productUrl:fallback;
+      const html=await Net.request(url,{method:'GET',accept:'text/html,application/xhtml+xml',timeout:18000});
+      if(!/class=["'][^"']*\bshop-row\b/i.test(html))return [];
       const received=Date.now();
-      return (Array.isArray(rows)?rows:[]).filter(r=>r&&r.ismojood===true&&!r.Islock&&!r.endlist&&Number(r.Price)>0)
-        .sort((a,b)=>Number(a.Price)-Number(b.Price)).slice(0,15).map(r=>{
-          const seller=String(r.Shoptitle||'فروشگاه ایمالز');
-          return Model.offer({sourceId:'emalls',productId:String(id),seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',
-            sellerUrl:emalls.reverseUrl(r.Buyurl)||referer,price:Number(r.Price),ts:received,priceRecordedAt:null,priceTimeLabel:String(r.lastupdate||''),
-            availability:true,hasInstallments:false,dataSource:'emalls:WebShopProduct',matchConfidence:ev.score,matchLevel:ev.level,matchTitle:title,flags:ev.flags||[]});
-        });
+      return emalls.parseSellerHtml(html,id).sort((a,b)=>a.price-b.price).slice(0,15).map(r=>Model.offer({sourceId:'emalls',productId:String(id),seller:r.seller,sellerKey:U.compact(r.seller)?'merchant:'+U.compact(r.seller):'',
+        sellerUrl:r.sellerUrl||url,price:r.price,ts:received,priceRecordedAt:null,priceTimeLabel:r.priceTimeLabel,
+        availability:true,hasInstallments:r.hasInstallments,dataSource:'emalls:product-page',matchConfidence:ev.score,matchLevel:ev.level,matchTitle:title,flags:ev.flags||[]}));
     },
     async fetch(prod,{query}={}){
       const tried=[],nearMiss=[],matched=new Map();let rejected=0,anyResponse=false;
@@ -428,7 +463,7 @@ const Sources = (() => {
       for(const chosen of candidates.slice(0,5)) {
         if(!selectedTitle)selectedTitle=chosen.title;
         let rows=[];
-        if(chosen.id>0)rows=await emalls.sellerOffers(chosen.id,chosen.title,chosen.ev);
+        if(chosen.id>0)rows=await emalls.sellerOffers(chosen.id,chosen.title,chosen.ev,chosen.row.link);
         else if(chosen.row.isTak&&chosen.price>0){const seller=String(chosen.row.buyTitle||'فروشگاه مستقل');rows=[Model.offer({sourceId:'emalls',seller,sellerKey:U.compact(seller)?'merchant:'+U.compact(seller):'',sellerUrl:emalls.reverseUrl(chosen.row.buyLink),price:chosen.price,ts:Date.now(),priceTimeLabel:String(chosen.row.lupdate||''),availability:true,dataSource:'emalls:single-shop-result',matchConfidence:chosen.ev.score,matchLevel:chosen.ev.level,matchTitle:chosen.title,flags:chosen.ev.flags||[]})];}
         offers.push(...rows); if(offers.length>=15)break;
       }

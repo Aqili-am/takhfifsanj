@@ -1,12 +1,13 @@
 {
   "name": "takhfifsanj",
-  "version": "15.4.5",
+  "version": "15.4.6",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs && node extension/build-ext.mjs",
     "build:userscript": "node build.mjs",
     "build:extension": "node extension/build-ext.mjs",
+    "test:live-emalls": "node tests/live-emalls.mjs",
     "test": "node --test tests/all.test.mjs extension/tests/ext.test.mjs"
   },
   "devDependencies": {

@@ -6,7 +6,8 @@
 
 - `npm run build` فایل userscript و خروجی‌های Chrome/Firefox را می‌سازد.
 - `npm test` تست‌های خودکار mock را اجرا می‌کند.
-- گزارش این بازطراحی در `docs/REPORT_15_4_5_FA.md` و راهنمای نصب در `docs/INSTALL_FA.md` است.
+- گزارش رفع ایمالز در نسخهٔ ۱۵.۴.۶ در `docs/REPORT_15_4_6_FA.md` و راهنمای نصب در `docs/INSTALL_FA.md` است.
+- `npm run test:live-emalls` یک درخواست خواندنی واقعی به ایمالز می‌فرستد؛ این تست از `npm test` جداست و آزمون مرورگر واقعی محسوب نمی‌شود.
 
 ## اعتبار
 

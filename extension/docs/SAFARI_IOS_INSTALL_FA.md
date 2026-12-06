@@ -6,7 +6,7 @@
 
 این ZIP به‌تنهایی اپ iPhone یا فایل IPA قابل نصب نیست. Safari در iOS افزونه را داخل یک اپ iOS نصب می‌کند. برای بسته‌بندی وبی، حساب Apple Developer Program و یک رکورد اپ در App Store Connect لازم است؛ Xcode یا Mac لازم نیست.
 
-1. `Takhfifsanj_15.4.5_Safari_iOS.zip` را از حالت فشرده خارج کنید.
+1. `Takhfifsanj_15.4.6_Safari_iOS.zip` را از حالت فشرده خارج کنید.
 2. در App Store Connect یک اپ iOS بسازید و شناسهٔ bundle یکتای خودتان را انتخاب کنید.
 3. در بخش **Users and Access → Xcode Cloud → Safari Web Extension Packager**، محتویات ZIP را بارگذاری کنید.
 4. بعد از پایان بسته‌بندی، build را با TestFlight نصب کنید یا برای بررسی App Store بفرستید.

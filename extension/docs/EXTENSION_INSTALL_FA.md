@@ -2,7 +2,7 @@
 
 ## Chrome، Edge و Brave
 
-1. `Takhfifsanj_15.4.5_Chrome.zip` را از حالت فشرده خارج کنید.
+1. `Takhfifsanj_15.4.6_Chrome.zip` را از حالت فشرده خارج کنید.
 2. `chrome://extensions` را باز و **Developer mode** را روشن کنید.
 3. **Load unpacked** را بزنید و پوشهٔ استخراج‌شدهٔ ZIP را انتخاب کنید (همان پوشه‌ای که `manifest.json` در آن است).
 4. آیکون افزونه را پین کنید و صفحهٔ یک محصول را باز کنید.
@@ -11,7 +11,7 @@
 
 ## Firefox
 
-`Takhfifsanj_15.4.5_Firefox.zip` را از حالت فشرده خارج کنید. برای نصب موقت، در `about:debugging#/runtime/this-firefox` گزینهٔ **Load Temporary Add-on…** را بزنید و `manifest.json` در پوشهٔ استخراج‌شده را انتخاب کنید. نصب موقت پس از بستن/راه‌اندازی دوبارهٔ Firefox حذف می‌شود.
+`Takhfifsanj_15.4.6_Firefox.zip` را از حالت فشرده خارج کنید. برای نصب موقت، در `about:debugging#/runtime/this-firefox` گزینهٔ **Load Temporary Add-on…** را بزنید و `manifest.json` در پوشهٔ استخراج‌شده را انتخاب کنید. نصب موقت پس از بستن/راه‌اندازی دوبارهٔ Firefox حذف می‌شود.
 
 برای نصب دائمی روی Firefox Stable، بسته باید با حساب AMO امضا شود؛ این بسته امضای موزیلا ندارد و نصب دائمیِ مستقیم از ZIP ممکن نیست.
 

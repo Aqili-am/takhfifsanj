@@ -483,35 +483,34 @@ test('Basalam live-source adapter: rial conversion, stock filtering, variant cau
   assert.ok(calls[0].url.startsWith('https://services.basalam.com/'));assert.equal(calls[0].anonymous,true);assert.equal(calls[0].headers.Authorization,undefined);
 });
 
-test('Emalls live-source adapter: reads exact matching shop offers, update label, and filters locked/out-of-stock rows', async () => {
+test('Emalls live-source adapter: reads public search and seller pages without Referer-dependent POSTs', async () => {
   const calls=[],title='گوشی موبایل سامسونگ Galaxy A07 128GB RAM 4GB',buy='https://click.emalls.ir/click?item=1';
-  const emallsSearch={lstsearchresualt:[{id:7654321,title,price:'۵۶,۴۰۰,۰۰۰',offcount:2,lupdate:'(۲ روز پیش)',used:false,isTak:false}]};
-  const shopRows=[
-    {Shoptitle:'فروشگاه نمونه',Shopid:345,Price:56400000,ismojood:true,Islock:false,endlist:0,Buyurl:[...buy].reverse().join(''),lastupdate:'۲ روز پیش'},
-    {Shoptitle:'فروشگاه ناموجود',Shopid:346,Price:1,ismojood:false,Islock:false,endlist:0,Buyurl:'',lastupdate:'۱ ماه پیش'}
-  ];
-  const {api}=makeEnv(undefined,undefined,{GM_xmlhttpRequest:o=>{calls.push(o);const result=o.url.includes('/WebShopProduct')?shopRows:emallsSearch;setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(result)}),0);}});
+  const searchHtml=`<div id="listdiv"><div class="product-block-parent in" id="prd-in-i7654321-e0"><div class="prd-info"><h2><a class="prd-name" href="/مشخصات_گوشی-سامسونگ~id~7654321">${title}</a></h2><div class="prd-price"><span>۵۶,۴۰۰,۰۰۰</span></div><span class="btn-see">مشاهده فروشندگان (۲)</span></div></div></div><div id="BoxPaging"></div>`;
+  const sellerHtml=`<div class="shop-row exId-1 shop" data-mojod="1" endlist="0" data-sname="فروشگاه نمونه"><a class="shoplogotitle long-name">فروشگاه نمونه</a><div class="shop-prd-info"><h3 class="nameH3">${title}</h3></div><div class="shop-prd-price"><span class="shop-price esrever">۵۶,۴۰۰,۰۰۰</span><span class="lbl-update esrever">آخرین تغییر قیمت: <span>۲ روز پیش</span></span><span class="btn shop-button esrever" data-esrever="${[...buy].reverse().join('')}"></span></div></div><div class="shop-row exId-2 shop" data-mojod="0" endlist="0" data-sname="فروشگاه ناموجود"><a class="shoplogotitle">فروشگاه ناموجود</a><span class="shop-price esrever">۱</span></div>`;
+  const {api}=makeEnv(undefined,undefined,{GM_xmlhttpRequest:o=>{calls.push(o);setTimeout(()=>o.onload({status:200,responseText:o.url.includes('~id~')?sellerHtml:searchHtml}),0);}});
   const result=await api.Sources.emalls.fetch({title,brand:'سامسونگ'});
-  assert.equal(calls.length,2);assert.equal(calls[0].method,'POST');assert.match(calls[0].data,/entekhab=listitemv2/);assert.match(calls[0].url,/swservice\/site_search/);
+  assert.equal(calls.length,2);assert.equal(calls[0].method,'GET');assert.ok(calls[0].url.includes('~skey~'));assert.equal(calls[0].headers.Referer,undefined);assert.equal(calls[1].method,'GET');
   assert.equal(result.offers.length,1);assert.equal(result.offers[0].seller,'فروشگاه نمونه');assert.equal(result.offers[0].price,56400000);
   assert.equal(result.offers[0].priceTimeLabel,'۲ روز پیش');assert.equal(result.offers[0].priceRecordedAt,null);assert.equal(result.offers[0].sellerUrl,buy);
   assert.equal(calls[0].anonymous,true);assert.equal(calls[0].headers.Authorization,undefined);
 });
 
-test('Emalls: skips an exact but empty listing and keeps searching other exact candidates', async () => {
-  const search={lstsearchresualt:[
-    {id:101,title:'گوشی سامسونگ Galaxy A07 128GB RAM 4GB',price:'۶۰,۰۰۰,۰۰۰',used:false},
-    {id:102,title:'گوشی سامسونگ Galaxy A07 128GB RAM 4GB',price:'۶۱,۰۰۰,۰۰۰',used:false}
-  ]};
+test('Emalls: skips an exact but empty seller page and keeps searching other exact candidates', async () => {
+  const title='گوشی سامسونگ Galaxy A07 128GB RAM 4GB',search=`<div id="listdiv"><div class="product-block-parent in" id="prd-in-i101-e0"><a class="prd-name" href="/مشخصات-کالا~id~101">${title}</a><div class="prd-price"><span>۶۰,۰۰۰,۰۰۰</span></div></div><div class="product-block-parent in" id="prd-in-i102-e0"><a class="prd-name" href="/مشخصات-کالا~id~102">${title}</a><div class="prd-price"><span>۶۱,۰۰۰,۰۰۰</span></div></div></div><div id="BoxPaging"></div>`;
   const calls=[];
   const {api}=makeEnv(undefined,undefined,{GM_xmlhttpRequest:o=>{
     calls.push(o);
-    const body=o.url.includes('/WebShopProduct')?(o.data.includes('id=101')?[]:[{Shoptitle:'فروشندهٔ فعال',Shopid:1,Price:61000000,ismojood:true,Islock:false,endlist:0,Buyurl:'https://shop.example/item',lastupdate:'امروز'}]):search;
-    setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(body)}),0);
+    const body=o.url.includes('~id~102')?'<div class="shop-row shop" data-mojod="1" endlist="0" data-sname="فروشندهٔ فعال"><a class="shoplogotitle">فروشندهٔ فعال</a><span class="shop-price">۶۱,۰۰۰,۰۰۰</span></div>':o.url.includes('~id~101')?'<div id="shops"></div>':search;
+    setTimeout(()=>o.onload({status:200,responseText:body}),0);
   }});
-  const result=await api.Sources.emalls.fetch({title:'گوشی سامسونگ Galaxy A07 128GB RAM 4GB'});
-  assert.equal(calls.filter(x=>x.url.includes('/WebShopProduct')).length,2);
+  const result=await api.Sources.emalls.fetch({title});
+  assert.equal(calls.filter(x=>x.url.includes('~id~')).length,2);
   assert.equal(result.offers.length,1);assert.equal(result.offers[0].seller,'فروشندهٔ فعال');
+});
+
+test('Emalls parser: rejects an unrecognized HTML response without fabricating products', () => {
+  const {api}=makeEnv();assert.throws(()=>api.Sources.emalls.parseSearchHtml('<html><title>خطا</title></html>','https://emalls.ir/'),/ساختار شناخته‌شده/);
+  assert.equal(api.Sources.emalls.parseSearchHtml('<div id="listdiv"><div class="product-block-parent in" id="prd-in-i0-e0"><a class="prd-name">کالای مبهم</a><div class="prd-price"><span>۱۰۰</span></div></div></div>','https://emalls.ir/').length,0);
 });
 
 test('safety: seller URLs allow only HTTP(S)', () => {
